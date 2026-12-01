@@ -1,0 +1,12 @@
+# Node.js та збірка фронтенду
+node_modules/
+dist/
+build/
+
+# Секрети та логи
+.env
+*.log
+
+# Системні файли ОС
+.DS_Store
+Thumbs.db
