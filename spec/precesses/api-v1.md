@@ -1,0 +1,291 @@
+# Специфікація API та мережевих протоколів — Сервіс «Сусід-помічник» (MVP)
+
+## 1. Загальні правила взаємодії
+
+* Усі запити виконуються поверх `HTTPS` (TLS 1.3) із форматом серіалізації `application/json`.
+* Базовий префікс REST API: `/api/v1`
+* Заголовок `Authorization: Bearer <session_token>`. Бекенд перевіряє SHA-256 хеш токена у Redis (`session:{token_hash}`, TTL 7 днів).
+* Обов'язковий HTTP-заголовок (формат `UUIDv4`) для всіх запитів, що змінюють стан замовлення, запускають фінансові кроки або можуть відправлятися з офлайн-черги PWA (`IndexedDB`). При повторному запиті з тим самим ключем сервер повертає кешований результат без дублювання операції.
+* Грошові суми передаються виключно у вигляді цілих чисел у копійках (наприклад, `25000` = 250.00 грн).
+
+### Стандартний формат помилок
+
+```json
+{
+  "error": {
+    "code": "ORDER_ALREADY_TAKEN",
+    "message": "Це доручення вже прийняв інший виконавець",
+    "details": {}
+  }
+}
+```
+
+| HTTP-код | Код помилки | Опис ситуації |
+| :--- | :--- | :--- |
+| `400` | `VALIDATION_ERROR` | Некоректний формат полів або відсутній заголовок `Idempotency-Key` |
+| `401` | `UNAUTHORIZED` | Відсутній, невалідний або прострочений `session_token` |
+| `402` | `PAYMENT_HOLD_FAILED` | Платіжний шлюз відхилив блокування коштів на картці замовника |
+| `403` | `FORBIDDEN` | Недостатньо прав або спроба доступу до чужих PII |
+| `404` | `NOT_FOUND` | Замовлення або профіль не знайдено |
+| `409` | `INVALID_STATE_TRANSITION` | Недозволений перехід стану замовлення (FSM) або конфлікт бронювання |
+| `422` | `EXECUTOR_NOT_VERIFIED` | Спроба вийти на лінію без підтвердженого номера телефону |
+
+---
+
+## 2. REST API Ендпоінти
+
+### 2.1. Автентифікація та профіль (`Auth & Profile`)
+
+#### `POST /api/v1/auth/google`
+Вхід або реєстрація через Google OAuth 2.0. Створює записи в `users` та `pii_profiles` при першому вході.
+* **Запит:**
+  ```json
+  {
+    "id_token": "eyJhbGciOiJSUzI1NiIs..."
+  }
+  ```
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "session_token": "sec_9f86d081884c7d65...",
+    "expires_in": 604800,
+    "user": {
+      "user_guid": "550e8400-e29b-41d4-a716-446655440000",
+      "can_execute": false,
+      "is_moderator": false
+    }
+  }
+  ```
+
+#### `POST /api/v1/auth/logout`
+Завершує поточну сесію та видаляє ключ `session:{token_hash}` із Redis.
+* **Відповідь:** `204 No Content`
+
+#### `GET /api/v1/me`
+Повертає профіль поточного користувача разом із розшифрованими власними персональними даними.
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "user_guid": "550e8400-e29b-41d4-a716-446655440000",
+    "full_name": "Олена Коваленко",
+    "phone": "+380671234567",
+    "phone_verified": true,
+    "home_address": "м. Київ, вул. Політехнічна, 14",
+    "can_execute": true,
+    "is_moderator": false
+  }
+  ```
+
+#### `PATCH /api/v1/me/profile`
+Оновлює персональні дані (шифруються AES-256 перед записом у `pii_profiles`). Після верифікації телефону встановлює `can_execute = true`.
+* **Запит:**
+  ```json
+  {
+    "full_name": "Олена Коваленко",
+    "phone": "+380671234567",
+    "home_address": "м. Київ, вул. Політехнічна, 14"
+  }
+  ```
+* **Відповідь:** `200 OK` (оновлений об'єкт профілю).
+
+#### `DELETE /api/v1/me`
+Видаляє рядок із `pii_profiles`, затирає `order_pii` для всіх замовлень користувача та позначає `users.is_anonymized = true`.
+* **Відповідь:** `204 No Content`
+
+---
+
+### 2.2. Геопошук та активність виконавця (`Executor Presence`)
+
+#### `PUT /api/v1/executor/status`
+Перемикання режиму роботи виконавця (`ONLINE` / `OFFLINE`). Вимагає `can_execute = true`.
+* **Запит:**
+  ```json
+  {
+    "status": "ONLINE",
+    "lat": 50.4501,
+    "lng": 30.5234
+  }
+  ```
+* **Відповідь (`200 OK`):** `{ "status": "ONLINE", "ttl_seconds": 30 }`
+
+#### `POST /api/v1/executor/location`
+HTTP-фолбек для оновлення GPS-координат (основний канал — WebSocket `PING_LOCATION`). Виконує `GEOADD geo:executors` та оновлює TTL ключа `executor:online:{user_guid}` на `30 сек`.
+* **Запит:** `{ "lat": 50.4505, "lng": 30.5240 }`
+* **Відповідь:** `204 No Content`
+
+#### `GET /api/v1/orders/nearby`
+Пошук вільних доручень (`status = SEARCHING`) у радіусі 2 км від поточних координат виконавця. Повертає лише округлені координати без точної адреси та телефону замовника.
+* **Query-параметри:** `?lat=50.4501&lng=30.5234&radius=2000`
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "items": [
+      {
+        "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "category": "PET_WALKING",
+        "description": "Вигуляти коргі 30 хвилин у парку КПІ",
+        "reward_amount": 20000,
+        "distance_meters": 450,
+        "approx_lat": 50.4510,
+        "approx_lng": 30.5210,
+        "search_expires_at": "2026-12-02T01:15:00Z"
+      }
+    ]
+  }
+  ```
+
+---
+
+### 2.3. Життєвий цикл замовлення (`Orders`)
+
+#### `POST /api/v1/orders`
+Створює доручення та ініціює крок платіжної саги `HOLD`.
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Запит:**
+  ```json
+  {
+    "category": "DELIVERY",
+    "description": "Купити 2 пляшки води та хліб у найближчому магазині",
+    "reward_amount": 15000,
+    "exact_address": "вул. Політехнічна, 14, під'їзд 2, кв. 48",
+    "approx_lat": 50.4510,
+    "approx_lng": 30.5210
+  }
+  ```
+* **Відповідь (`201 Created`):**
+  ```json
+  {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "status": "SEARCHING",
+    "reward_amount": 15000,
+    "search_expires_at": "2026-12-02T01:15:00Z",
+    "created_at": "2026-12-02T01:00:00Z"
+  }
+  ```
+
+#### `GET /api/v1/orders`
+Повертає список замовлень, у яких користувач є замовником або виконавцем.
+* **Query-параметри:** `?role=customer|executor&status=active|history`
+* **Відповідь (`200 OK`):** `{ "items": [ ... ] }`
+
+#### `GET /api/v1/orders/{id}`
+Детальна картка замовлення. Поле `private_details` (`exact_address`, `customer_phone`) розшифровується і передається лише призначеному виконавцю, коли замовлення перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`.
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "customer_guid": "550e8400-e29b-41d4-a716-446655440000",
+    "executor_guid": "99887766-5544-3322-1100-ffeeddccbbaa",
+    "category": "DELIVERY",
+    "description": "Купити 2 пляшки води та хліб у найближчому магазині",
+    "reward_amount": 15000,
+    "status": "ACCEPTED",
+    "photo_url": null,
+    "private_details": {
+      "exact_address": "вул. Політехнічна, 14, під'їзд 2, кв. 48",
+      "customer_phone": "+380671234567"
+    },
+    "confirm_deadline_at": null
+  }
+  ```
+
+#### `POST /api/v1/orders/{id}/accept`
+Атомарне прийняття замовлення виконавцем (`SEARCHING` → `ACCEPTED`).
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Відповідь (`200 OK`):** об'єкт замовлення з розкритими `private_details`.
+
+#### `POST /api/v1/orders/{id}/start`
+Підтвердження прибуття та початку виконання (`ACCEPTED` → `IN_PROGRESS`).
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Відповідь (`200 OK`):** `{ "id": "...", "status": "IN_PROGRESS" }`
+
+#### `POST /api/v1/orders/{id}/upload-url`
+Генерує тимчасове посилання для прямого завантаження фотозвіту в S3/MinIO (діє `300 сек`, ліміт `5 МБ`).
+* **Запит:** `{ "content_type": "image/jpeg" }`
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "upload_url": "[https://s3.example.com/bucket/reports/a1b2c3d4/f9e8d7c6.jpg?X-Amz-Signature=](https://s3.example.com/bucket/reports/a1b2c3d4/f9e8d7c6.jpg?X-Amz-Signature=)...",
+    "s3_key": "reports/a1b2c3d4-e5f6-7890-abcd-ef1234567890/f9e8d7c6.jpg",
+    "expires_in": 300
+  }
+  ```
+
+#### `POST /api/v1/orders/{id}/complete`
+Фіксує завантажений фотозвіт після перевірки `HeadObject` у S3 та переводить замовлення у `PENDING_CONFIRMATION` (таймер автопідтвердження `+2 год`). Підтримує повторну відправку з офлайн-черги PWA (`IndexedDB`).
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Запит:** `{ "s3_key": "reports/a1b2c3d4-e5f6-7890-abcd-ef1234567890/f9e8d7c6.jpg" }`
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "status": "PENDING_CONFIRMATION",
+    "confirm_deadline_at": "2026-12-02T03:20:00Z"
+  }
+  ```
+
+#### `POST /api/v1/orders/{id}/confirm`
+Підтвердження виконання замовником (`PENDING_CONFIRMATION` → `COMPLETED`). Запускає кроки саги `CAPTURE` → `PAYOUT` та очищує `order_pii`.
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Відповідь (`200 OK`):** `{ "id": "...", "status": "COMPLETED" }`
+
+#### `POST /api/v1/orders/{id}/cancel`
+Скасування доручення до початку робіт (`SEARCHING` або `ACCEPTED` → `CANCELLED`). Запускає компенсуючий крок саги `REFUND` та очищує `order_pii`.
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Відповідь (`200 OK`):** `{ "id": "...", "status": "CANCELLED" }`
+
+---
+
+### 2.4. Спірні ситуації та модерація (`Disputes`)
+
+#### `POST /api/v1/orders/{id}/dispute`
+Відкриття спору замовником протягом 2 годин після отримання фотозвіту (`PENDING_CONFIRMATION` → `DISPUTED`). Заморожує виплату.
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Запит:** `{ "reason": "На фото інший товар, замовлення не виконано" }`
+* **Відповідь (`201 Created`):**
+  ```json
+  {
+    "dispute_id": "d1e2f3a4-b5c6-7890-1234-567890abcdef",
+    "order_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "status": "DISPUTED"
+  }
+  ```
+
+#### `GET /api/v1/admin/disputes`
+Список відкритих спорів для модератора (`is_moderator = true`), включаючи тимчасове посилання на перегляд фотозвіту з S3.
+* **Відповідь (`200 OK`):** `{ "items": [ ... ] }`
+
+#### `POST /api/v1/admin/disputes/{id}/resolve`
+Фінальне рішення модератора щодо спірного замовлення.
+* **Заголовки:** `Idempotency-Key: <uuid>`
+* **Запит:**
+  ```json
+  {
+    "resolution": "REFUND_CUSTOMER"
+  }
+  ```
+  *(Дозволені значення `resolution`: `PAYOUT_EXECUTOR` або `REFUND_CUSTOMER`)*
+* **Відповідь (`200 OK`):** `{ "dispute_id": "...", "order_status": "CANCELLED", "resolution": "REFUND_CUSTOMER" }`
+
+---
+
+## 3. WebSocket Протокол (`/ws/v1`)
+
+Використовується для двосторонньої взаємодії в реальному часі без зайвого навантаження на HTTP-хендшейки.
+
+* **URL підключення:** `wss://<domain>/ws/v1?token=<session_token>`
+* **Формат повідомлень:** JSON-об'єкт вигляду `{ "type": "<EVENT_TYPE>", "payload": { ... } }`.
+
+### 3.1. Події від клієнта до сервера (`Client → Server`)
+
+| Тип події | Призначення | Приклад `payload` |
+| :--- | :--- | :--- |
+| `PING_LOCATION` | Передача поточних GPS-координат виконавця кожні 10 сек (оновлює `geo:executors` та TTL 30 сек) | `{ "lat": 50.4501, "lng": 30.5234 }` |
+
+### 3.2. Події від сервера до клієнта (`Server → Client`)
+
+| Тип події (`type`) | Отримувач | Призначення | Приклад `payload` |
+| :--- | :--- | :--- | :--- |
+| `NEW_NEARBY_ORDER` | Виконавці в радіусі 2 км | Нове доручення у статусі `SEARCHING` з'явилося поблизу | `{ "order_id": "...", "category": "PET_WALKING", "reward_amount": 20000, "distance_meters": 320 }` |
+| `ORDER_TAKEN` | Виконавці в радіусі 2 км | Прибрати доручення зі стрічки пошуку (його прийняв інший сусід) | `{ "order_id": "a1b2c3d4-..." }` |
+| `ORDER_STATUS_CHANGED` | Замовник та Виконавець замовлення | Миттєве оновлення екрана при будь-якому переході FSM | `{ "order_id": "a1b2c3d4-...", "status": "PENDING_CONFIRMATION", "updated_at": "2026-12-02T01:20:00Z" }` |
