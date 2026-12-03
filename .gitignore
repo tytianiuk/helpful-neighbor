@@ -5,8 +5,12 @@ build/
 
 # Секрети та логи
 .env
+.env.local
 *.log
 
 # Системні файли ОС
 .DS_Store
 Thumbs.db
+
+.idea/
+.vscode/
