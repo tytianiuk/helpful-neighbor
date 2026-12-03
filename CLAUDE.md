@@ -62,7 +62,7 @@ src/
 ## 5. Redis та S3
 
 * Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`).
-* Завантаження фотозвітів у S3 або MinIO відбувається лише з клієнта через Presigned URL (`TTL 5 хв`, шаблон `reports/{order_id}/{uuid}.jpg`), а перед переведенням замовлення у `PENDING_CONFIRMATION` бекенд зобов'язаний виконати `HeadObject` і перевірити існування файлу та його розмір (не більше `5 МБ`).
+* Завантаження фотозвітів у S3 або LocalStack відбувається лише з клієнта через Presigned URL (`TTL 5 хв`, шаблон `reports/{order_id}/{uuid}.jpg`), а перед переведенням замовлення у `PENDING_CONFIRMATION` бекенд зобов'язаний виконати `HeadObject` і перевірити існування файлу та його розмір (не більше `5 МБ`).
 
 ---
 

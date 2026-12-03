@@ -2,7 +2,7 @@
 
 ## 1. Пряме завантаження через Presigned URL
 
-Щоб не навантажувати канал і оперативну пам'ять VPS передачею зображень, клієнтський застосунок завантажує фотозвіт напряму в S3-сумісне сховище (AWS S3 у продакшені / MinIO локально):
+Щоб не навантажувати канал і оперативну пам'ять VPS передачею зображень, клієнтський застосунок завантажує фотозвіт напряму в S3-сумісне сховище (AWS S3 у продакшені / LocalStack локально):
 * **Шаблон ключа:** `reports/{order_id}/{uuid}.jpg`
 * **Обмеження Presigned URL:** термін дії – `5 хвилин`, метод – `PUT`, максимальний розмір – `5 МБ`, дозволений `Content-Type` – `image/jpeg` або `image/webp`.
 * **Автовидалення:** правило Lifecycle бакета видаляє всі файли з префіксом `reports/` через `14 днів` після завантаження.
@@ -23,7 +23,7 @@ sequenceDiagram
     actor E as Виконавець
     participant IDB as IndexedDB
     participant API as Backend Monolith
-    participant S3 as S3 / MinIO
+    participant S3 as S3 / LocalStack
     participant DB as PostgreSQL
 
     E->>API: POST /api/v1/orders/{id}/upload-url

@@ -8,7 +8,7 @@
 * **Frontend:** React PWA (офлайн-черга дій в `IndexedDB`)
 * **Primary DB:** PostgreSQL 16 (ACID-транзакції, ізольований контур PII із шифруванням AES-256)
 * **In-Memory / Geo:** Redis 7 (`GEO` пошук у радіусі 2 км, сесії, черга повторних виплат)
-* **Object Storage:** AWS S3 / MinIO (пряме завантаження фотозвітів через Presigned URL, автовидалення через 14 днів)
+* **Object Storage:** AWS S3 / LocalStack (пряме завантаження фотозвітів через Presigned URL, автовидалення через 14 днів)
 
 ## Структура документації (`spec/`)
 
@@ -30,16 +30,16 @@
 
 ## Швидкий старт інфраструктури
 
-1. Скопіюй шаблон конфігурації:
+1. Скопіюй шаблон конфігурації та встав у `.env` безкоштовний токен `LOCALSTACK_AUTH_TOKEN` з кабінету `app.localstack.cloud`:
    ```bash
    cp .env.example .env
    ```
-2. Підніми PostgreSQL, Redis та MinIO у Docker:
+2. Підніми PostgreSQL, Redis та LocalStack у Docker:
    ```bash
    docker compose up -d
    ```
-3. Перевір статус контейнерів (`nh-postgres`, `nh-redis`, `nh-minio`):
+3. Перевір статус контейнерів (`nh-postgres`, `nh-redis`, `nh-s3`):
    ```bash
    docker compose ps
    ```
-   Вебконсоль локального S3 (MinIO) буде доступна за адресою `http://localhost:9001`.
+   Перевірити готовність локального S3 (LocalStack) можна за адресою `http://localhost:9000/_localstack/health`.
