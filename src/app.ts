@@ -2,6 +2,9 @@ import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { env } from './config/env.js';
+import { registerAuthContext } from './modules/auth/auth.middleware.js';
+import { authRoutes } from './modules/auth/auth.routes.js';
+import { usersRoutes } from './modules/users/users.routes.js';
 import { checkPostgres } from './shared/database/pool.js';
 import { registerErrorHandler } from './shared/errors/app-error.js';
 import { checkRedis } from './shared/redis/client.js';
@@ -27,7 +30,14 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
     logger: {
-      level: env.NODE_ENV === 'production' ? 'info' : 'debug',
+      level:
+        env.NODE_ENV === 'test'
+          ? 'silent'
+          : env.NODE_ENV === 'production'
+            ? 'info'
+            : 'debug',
+      // Токени сесії не повинні потрапляти в логи
+      redact: ['req.headers.authorization'],
     },
     trustProxy: true,
   });
@@ -42,6 +52,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // WebSocket-плагін підключено; маршрут /ws/v1 буде додано в модулі realtime
   await app.register(websocket);
+
+  registerAuthContext(app);
 
   app.get('/health', async (_request, reply) => {
     const [pg, rd] = await Promise.allSettled([
@@ -62,6 +74,9 @@ export async function buildApp(): Promise<FastifyInstance> {
       timestamp: new Date().toISOString(),
     });
   });
+
+  await app.register(authRoutes, { prefix: '/api/v1' });
+  await app.register(usersRoutes, { prefix: '/api/v1' });
 
   return app;
 }

@@ -1,0 +1,26 @@
+process.env.NODE_ENV = 'test';
+process.env.PORT = '3000';
+process.env.APP_URL = 'http://localhost:3000';
+
+process.env.POSTGRES_USER = 'neighbor';
+process.env.POSTGRES_PASSWORD = 'neighbor_secret';
+process.env.POSTGRES_DB = 'neighbor_helper';
+process.env.DATABASE_URL = 'postgresql://neighbor:neighbor_secret@localhost:5432/neighbor_helper';
+
+process.env.REDIS_URL = 'redis://localhost:6379';
+
+process.env.S3_ENDPOINT = 'http://localhost:9000';
+process.env.S3_REGION = 'eu-central-1';
+process.env.S3_BUCKET = 'neighbor-reports';
+process.env.S3_ACCESS_KEY = 'minioadmin';
+process.env.S3_SECRET_KEY = 'minioadmin123';
+process.env.S3_FORCE_PATH_STYLE = 'true';
+
+// 64 hex-символи = 256 біт
+process.env.PII_ENCRYPTION_KEY = '0123456789abcdef'.repeat(4);
+process.env.GOOGLE_SUB_HASH_PEPPER = 'test_pepper_string';
+
+process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
+
+process.env.PAYMENT_GATEWAY_URL = 'https://api.sandbox-payments.example.com';
+process.env.PAYMENT_GATEWAY_SECRET = 'test_secret';

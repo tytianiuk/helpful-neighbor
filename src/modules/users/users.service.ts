@@ -1,0 +1,151 @@
+import { withTransaction } from '../../shared/database/pool.js';
+import { decryptFromBuffer, encryptToBuffer } from '../../shared/crypto/pii.js';
+import { AppError } from '../../shared/errors/app-error.js';
+import { SessionRepository, sessionRepository } from '../auth/session.repository.js';
+import {
+  UsersRepository,
+  usersRepository,
+  type PiiProfileRow,
+  type UpdatePiiProfileInput,
+  type UserRow,
+} from './users.repository.js';
+
+export interface UserProfileDto {
+  user_guid: string;
+  full_name: string;
+  phone: string | null;
+  phone_verified: boolean;
+  home_address: string | null;
+  can_execute: boolean;
+  is_moderator: boolean;
+}
+
+export interface UpdateProfileInput {
+  full_name?: string;
+  phone?: string;
+  home_address?: string;
+}
+
+function toProfileDto(user: UserRow, profile: PiiProfileRow): UserProfileDto {
+  return {
+    user_guid: user.user_guid,
+    full_name: decryptFromBuffer(profile.full_name_enc),
+    phone: profile.phone_enc ? decryptFromBuffer(profile.phone_enc) : null,
+    phone_verified: profile.phone_verified,
+    home_address: profile.home_address_enc ? decryptFromBuffer(profile.home_address_enc) : null,
+    can_execute: user.can_execute,
+    is_moderator: user.is_moderator,
+  };
+}
+
+export class UsersService {
+  constructor(
+    private readonly users: UsersRepository = usersRepository,
+    private readonly sessions: SessionRepository = sessionRepository,
+  ) {}
+
+  /** Профіль поточного користувача з розшифрованими власними PII. */
+  async getProfile(userGuid: string): Promise<UserProfileDto> {
+    const user = await this.users.findUserById(userGuid);
+    if (!user || user.is_anonymized) {
+      // Сесія могла пережити видалення акаунта (інший пристрій) — вважаємо її недійсною.
+      throw new AppError('UNAUTHORIZED', 'Сесія недійсна');
+    }
+    const profile = await this.users.findPiiProfile(userGuid);
+    if (!profile) {
+      throw new AppError('NOT_FOUND', 'Профіль не знайдено');
+    }
+    return toProfileDto(user, profile);
+  }
+
+  /**
+   * Оновлює зашифровані персональні дані. Зміна номера телефону скидає
+   * phone_verified та can_execute (вихід на лінію вимагає підтвердженого номера).
+   */
+  async updateProfile(userGuid: string, tokenHash: string, input: UpdateProfileInput): Promise<UserProfileDto> {
+    const result = await withTransaction(async (client) => {
+      const user = await this.users.findUserById(userGuid, client, true);
+      if (!user || user.is_anonymized) {
+        throw new AppError('UNAUTHORIZED', 'Сесія недійсна');
+      }
+      const current = await this.users.findPiiProfile(userGuid, client, true);
+      if (!current) {
+        throw new AppError('NOT_FOUND', 'Профіль не знайдено');
+      }
+
+      const patch: UpdatePiiProfileInput = {};
+      let canExecute = user.can_execute;
+
+      if (input.full_name !== undefined) {
+        patch.fullNameEnc = encryptToBuffer(input.full_name);
+      }
+      if (input.home_address !== undefined) {
+        patch.homeAddressEnc = encryptToBuffer(input.home_address);
+      }
+      if (input.phone !== undefined) {
+        const currentPhone = current.phone_enc ? decryptFromBuffer(current.phone_enc) : null;
+        if (currentPhone !== input.phone) {
+          patch.phoneEnc = encryptToBuffer(input.phone);
+          patch.phoneVerified = false;
+          if (canExecute) {
+            canExecute = false;
+            await this.users.setCanExecute(userGuid, false, client);
+          }
+        }
+      }
+
+      const updated = await this.users.updatePiiProfile(userGuid, patch, client);
+      if (!updated) {
+        throw new AppError('NOT_FOUND', 'Профіль не знайдено');
+      }
+
+      return { dto: toProfileDto({ ...user, can_execute: canExecute }, updated), canExecute };
+    });
+
+    // Синхронізуємо прапорець ролі в поточній сесії (після коміту транзакції).
+    await this.sessions.updateCanExecute(tokenHash, result.canExecute);
+    return result.dto;
+  }
+
+  /**
+   * Підтвердження телефону: phone_verified = TRUE, can_execute = TRUE.
+   * УВАГА: канал верифікації (SMS/інше) у spec відсутній, тому метод не підключений
+   * до жодного роута — потрібне рішення (ADR / оновлення spec/api-v1.md).
+   */
+  async markPhoneVerified(userGuid: string): Promise<void> {
+    await withTransaction(async (client) => {
+      const profile = await this.users.findPiiProfile(userGuid, client, true);
+      if (!profile?.phone_enc) {
+        throw new AppError('VALIDATION_ERROR', 'Спочатку вкажіть номер телефону');
+      }
+      await this.users.updatePiiProfile(userGuid, { phoneVerified: true }, client);
+      await this.users.setCanExecute(userGuid, true, client);
+    });
+  }
+
+  /**
+   * Повне GDPR-видалення в одній ACID-транзакції:
+   * pii_profiles → DELETE; order_pii → exact_address_enc = NULL, wiped_at = NOW();
+   * users.is_anonymized = TRUE. Після коміту видаляється поточна сесія в Redis.
+   */
+  async deleteAccount(userGuid: string, tokenHash: string): Promise<void> {
+    await withTransaction(async (client) => {
+      const user = await this.users.findUserById(userGuid, client, true);
+      if (!user || user.is_anonymized) {
+        throw new AppError('UNAUTHORIZED', 'Сесія недійсна');
+      }
+      await this.users.deletePiiProfile(userGuid, client);
+      await this.users.wipeOrderPiiByCustomer(userGuid, client);
+      await this.users.markAnonymized(userGuid, client);
+    });
+
+    try {
+      await this.sessions.delete(tokenHash);
+    } catch (err) {
+      // Дані вже знеособлено; решта сесій і так відсікається перевіркою is_anonymized.
+      console.error('Не вдалося видалити сесію після GDPR-видалення:', err);
+    }
+  }
+}
+
+export const usersService = new UsersService();
