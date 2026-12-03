@@ -5,6 +5,8 @@ export const s3 = new S3Client({
   region: env.S3_REGION,
   endpoint: env.S3_ENDPOINT,
   forcePathStyle: env.S3_FORCE_PATH_STYLE, // true для LocalStack (path-style: http://localhost:9000/<bucket>/<key>)
+  // Інакше SDK додає в Presigned PUT контрольну суму порожнього тіла, і завантаження з клієнта відхиляється
+  requestChecksumCalculation: 'WHEN_REQUIRED',
   credentials: {
     accessKeyId: env.S3_ACCESS_KEY,
     secretAccessKey: env.S3_SECRET_KEY,

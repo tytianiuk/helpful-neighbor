@@ -5,9 +5,9 @@ process.env.APP_URL = 'http://localhost:3000';
 process.env.POSTGRES_USER = 'neighbor';
 process.env.POSTGRES_PASSWORD = 'neighbor_secret';
 process.env.POSTGRES_DB = 'neighbor_helper';
-process.env.DATABASE_URL = 'postgresql://neighbor:neighbor_secret@localhost:5432/neighbor_helper';
+process.env.DATABASE_URL = 'postgresql://neighbor:neighbor_secret@localhost:5432/neighbor_helper_test'; // окрема БД, щоб не чіпати dev-дані
 
-process.env.REDIS_URL = 'redis://localhost:6379';
+process.env.REDIS_URL = 'redis://localhost:6379/15';
 
 process.env.S3_ENDPOINT = 'http://localhost:9000';
 process.env.S3_REGION = 'eu-central-1';

@@ -25,6 +25,7 @@ erDiagram
     ORDERS ||--o{ SAGA_STEPS : "order_id"
     ORDERS ||--o| DISPUTES : "order_id"
     ORDERS ||--o{ AUDIT_LOGS : "order_id"
+    ORDERS ||--o{ IDEMPOTENCY_KEYS : "order_id"
 
     PII_PROFILES {
         uuid user_guid PK
@@ -98,6 +99,17 @@ erDiagram
         uuid actor_guid
         varchar action
         jsonb metadata
+        timestamptz created_at
+    }
+
+    IDEMPOTENCY_KEYS {
+        uuid user_guid PK
+        varchar idem_key PK
+        varchar operation
+        varchar request_hash
+        uuid order_id FK
+        int status_code
+        jsonb response_body "без PII"
         timestamptz created_at
     }
 ```
@@ -213,6 +225,19 @@ CREATE TABLE audit_logs (
 );
 
 CREATE INDEX idx_audit_logs_order ON audit_logs(order_id);
+
+-- 8. Збережені відповіді для Idempotency-Key (ADR_010)
+CREATE TABLE idempotency_keys (
+    user_guid     UUID NOT NULL,
+    idem_key      VARCHAR(64) NOT NULL,
+    operation     VARCHAR(64) NOT NULL,
+    request_hash  VARCHAR(64) NOT NULL,
+    order_id      UUID REFERENCES orders(id),
+    status_code   INTEGER,  -- NULL, доки двофазна операція не завершена
+    response_body JSONB,    -- без PII
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_guid, idem_key)
+);
 ```
 
 ---

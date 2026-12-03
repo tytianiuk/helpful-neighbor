@@ -4,6 +4,8 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { env } from './config/env.js';
 import { registerAuthContext } from './modules/auth/auth.middleware.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
+import { executorRoutes } from './modules/orders/executor.routes.js';
+import { ordersRoutes } from './modules/orders/orders.routes.js';
 import { usersRoutes } from './modules/users/users.routes.js';
 import { checkPostgres } from './shared/database/pool.js';
 import { registerErrorHandler } from './shared/errors/app-error.js';
@@ -77,6 +79,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(authRoutes, { prefix: '/api/v1' });
   await app.register(usersRoutes, { prefix: '/api/v1' });
+  await app.register(executorRoutes, { prefix: '/api/v1' });
+  await app.register(ordersRoutes, { prefix: '/api/v1' });
 
   return app;
 }

@@ -14,3 +14,6 @@ Thumbs.db
 
 .idea/
 .vscode/
+
+# Postman 
+postman_collection.json
