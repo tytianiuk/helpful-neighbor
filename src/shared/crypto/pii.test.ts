@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { AppError } from '../errors/app-error.js';
 import {
@@ -7,6 +7,7 @@ import {
   encryptString,
   encryptToBuffer,
   hashGoogleSub,
+  hashPhone,
   hashSessionToken,
 } from './pii.js';
 
@@ -177,5 +178,32 @@ describe('Хешування', () => {
 
   it('хеш сесії відрізняється від хешу Google sub для того самого входу', () => {
     expect(hashSessionToken('same')).not.toBe(hashGoogleSub('same'));
+  });
+});
+
+describe('hashPhone', () => {
+  const hmac = (s: string) =>
+    createHmac('sha256', process.env.PHONE_HASH_PEPPER!).update(s, 'utf8').digest('hex');
+
+  it('= HMAC-SHA256(phone, PHONE_HASH_PEPPER)', () => {
+    expect(hashPhone('+380671234567')).toBe(hmac('+380671234567'));
+  });
+
+  it('детермінований, 64 hex-символи, не містить номера', () => {
+    const hash = hashPhone('+380671234567');
+    expect(hash).toBe(hashPhone('+380671234567'));
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash).not.toContain('380671234567');
+    expect(hashPhone('+380931112233')).not.toBe(hash);
+  });
+
+  it('не збігається з простим SHA-256 і з хешем Google sub', () => {
+    const plainSha = createHash('sha256').update('+380671234567', 'utf8').digest('hex');
+    expect(hashPhone('+380671234567')).not.toBe(plainSha);
+    expect(hashPhone('+380671234567')).not.toBe(hashGoogleSub('+380671234567'));
+  });
+
+  it('ігнорує пробіли по краях', () => {
+    expect(hashPhone('  +380671234567 ')).toBe(hashPhone('+380671234567'));
   });
 });

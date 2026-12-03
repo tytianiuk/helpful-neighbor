@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { AppError } from '../errors/app-error.js';
 
@@ -92,4 +92,12 @@ export function hashGoogleSub(googleSub: string): string {
 /** SHA-256(session_token) — суфікс ключа `session:{token_hash}` у Redis. */
 export function hashSessionToken(sessionToken: string): string {
   return sha256Hex(sessionToken);
+}
+
+/**
+ * HMAC-SHA256(phone, PHONE_HASH_PEPPER) — детермінований ключ для перевірки унікальності номера
+ * (64 hex-символи). Очікує номер у форматі E.164 (валідується zod у роуті).
+ */
+export function hashPhone(phone: string): string {
+  return createHmac('sha256', env.PHONE_HASH_PEPPER).update(phone.trim(), 'utf8').digest('hex');
 }

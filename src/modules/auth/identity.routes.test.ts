@@ -213,6 +213,28 @@ describe('HTTP: auth + users', () => {
       expect(usersServiceMock.updateProfile).not.toHaveBeenCalled();
     });
 
+    it('409 PHONE_ALREADY_USED у форматі api-v1.md', async () => {
+      usersServiceMock.updateProfile.mockRejectedValue(
+        new AppError('PHONE_ALREADY_USED', 'Цей номер телефону вже підтверджено іншим акаунтом'),
+      );
+
+      const res = await app.inject({
+        method: 'PATCH',
+        url: '/api/v1/me/profile',
+        headers: AUTH,
+        payload: { phone: '+380931112233' },
+      });
+
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toEqual({
+        error: {
+          code: 'PHONE_ALREADY_USED',
+          message: 'Цей номер телефону вже підтверджено іншим акаунтом',
+          details: {},
+        },
+      });
+    });
+
     it('401 без автентифікації (валідація не виконується)', async () => {
       const res = await app.inject({ method: 'PATCH', url: '/api/v1/me/profile', payload: { full_name: 'X' } });
       expect(res.statusCode).toBe(401);

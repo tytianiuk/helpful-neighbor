@@ -14,6 +14,7 @@ export interface PiiProfileRow {
   google_sub_hash: string;
   full_name_enc: Buffer;
   phone_enc: Buffer | null;
+  phone_hash: string | null;
   home_address_enc: Buffer | null;
   phone_verified: boolean;
   updated_at: Date;
@@ -22,13 +23,14 @@ export interface PiiProfileRow {
 export interface UpdatePiiProfileInput {
   fullNameEnc?: Buffer;
   phoneEnc?: Buffer;
+  phoneHash?: string;
   homeAddressEnc?: Buffer;
   phoneVerified?: boolean;
 }
 
 const USER_COLUMNS = 'user_guid, can_execute, is_moderator, is_anonymized, created_at';
 const PII_COLUMNS =
-  'user_guid, google_sub_hash, full_name_enc, phone_enc, home_address_enc, phone_verified, updated_at';
+  'user_guid, google_sub_hash, full_name_enc, phone_enc, phone_hash, home_address_enc, phone_verified, updated_at';
 
 /**
  * Queryable = Pick<Pool | PoolClient, 'query'>; для узгодженої типізації
@@ -99,8 +101,9 @@ export class UsersRepository {
       `UPDATE pii_profiles
           SET full_name_enc    = COALESCE($2, full_name_enc),
               phone_enc        = COALESCE($3, phone_enc),
-              home_address_enc = COALESCE($4, home_address_enc),
-              phone_verified   = COALESCE($5, phone_verified),
+              phone_hash       = COALESCE($4, phone_hash),
+              home_address_enc = COALESCE($5, home_address_enc),
+              phone_verified   = COALESCE($6, phone_verified),
               updated_at       = NOW()
         WHERE user_guid = $1
     RETURNING ${PII_COLUMNS}`,
@@ -108,6 +111,7 @@ export class UsersRepository {
         userGuid,
         input.fullNameEnc ?? null,
         input.phoneEnc ?? null,
+        input.phoneHash ?? null,
         input.homeAddressEnc ?? null,
         input.phoneVerified ?? null,
       ],
@@ -115,11 +119,31 @@ export class UsersRepository {
     return result.rows[0] ?? null;
   }
 
+  /** Чи підтверджено цей номер (за HMAC-хешем) іншим акаунтом. */
+  async isPhoneVerifiedByAnotherUser(
+    phoneHash: string,
+    excludeUserGuid: string,
+    db: Queryable = pool,
+  ): Promise<boolean> {
+    const result = await run<{ taken: boolean }>(
+      db,
+      `SELECT EXISTS (
+         SELECT 1
+           FROM pii_profiles
+          WHERE phone_hash = $1
+            AND phone_verified = TRUE
+            AND user_guid <> $2
+       ) AS taken`,
+      [phoneHash, excludeUserGuid],
+    );
+    return result.rows[0]?.taken ?? false;
+  }
+
   async setCanExecute(userGuid: string, canExecute: boolean, db: Queryable = pool): Promise<void> {
     await run(db, `UPDATE users SET can_execute = $2 WHERE user_guid = $1`, [userGuid, canExecute]);
   }
 
-  /** GDPR: фізичне видалення персональних даних профілю. */
+  /** GDPR: фізичне видалення персональних даних профілю (разом із phone_hash). */
   async deletePiiProfile(userGuid: string, db: Queryable = pool): Promise<number> {
     const result = await run(db, `DELETE FROM pii_profiles WHERE user_guid = $1`, [userGuid]);
     return result.rowCount ?? 0;

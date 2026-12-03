@@ -5,7 +5,7 @@
 Усі архітектурні рішення, контракти та вимоги зафіксовані в директорії `spec/`, тому перед написанням або зміною будь-якого модуля обов'язково звіряйся з відповідними документами:
 
 * У файлах `spec/fr.md` та `spec/nfr.md` описані функціональні ролі, матриця доступів і нефункціональні обмеження (затримки, SLA, RPO=0).
-* У документах `spec/architecture-c4.md` та `spec/adr/ADR_001`–`ADR_008` визначені межі контейнерів і зафіксовані ключові технологічні рішення.
+* У документах `spec/architecture-c4.md` та `spec/adr/ADR_001`–`ADR_009` визначені межі контейнерів і зафіксовані ключові технологічні рішення.
 * У `spec/data-model.md` міститься DDL-схема PostgreSQL, правила шифрування PII, ключі Redis та шаблони ключів S3.
 * У файлах `spec/processes/order-fsm.md`, `payment-saga.md` та `photo-offline-sync.md` описані життєвий цикл замовлення, платіжна сага та офлайн-черга синхронізації.
 * У `spec/api-v1.md` зафіксовані точні контракти REST API (`/api/v1`) та подій WebSocket (`/ws/v1`).
@@ -41,12 +41,13 @@ src/
 
 ---
 
-## 3. PII та GDPR (`ADR_007`, `ADR_008`)
+## 3. PII та GDPR (`ADR_007`, `ADR_008`, `ADR_009`)
 
 1. Жодне ім'я, телефон, Google ID чи точна адреса не можуть потрапити в таблиці `users`, `orders`, `saga_steps`, `disputes` або `audit_logs`, оскільки всі зв'язки будуються виключно через анонімний `user_guid`.
 2. Поля `full_name_enc`, `phone_enc`, `home_address_enc` у таблиці `pii_profiles` та `exact_address_enc` у таблиці `order_pii` повинні шифруватися алгоритмом **AES-256-GCM** на рівні застосунку (ключ `PII_ENCRYPTION_KEY`) перед записом у PostgreSQL, а для пошуку акаунта використовується хеш `SHA-256(google_sub + GOOGLE_SUB_HASH_PEPPER)`.
 3. Розшифровувати `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника дозволено виключно тоді, коли запит робить призначений `orders.executor_guid`, а замовлення перебуває у статусі `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`.
 4. При переході замовлення в статус `COMPLETED` або `CANCELLED` необхідно обов'язково обнуляти `order_pii.exact_address_enc = NULL` та проставляти `wiped_at = NOW()`, а при виклику `DELETE /api/v1/me` — видаляти запис із `pii_profiles`, затирати всі `order_pii` користувача та встановлювати `users.is_anonymized = TRUE`.
+5. Унікальність номера телефону забезпечується колонкою `pii_profiles.phone_hash` = `HMAC-SHA256(phone, PHONE_HASH_PEPPER)` (окремий секрет, не `GOOGLE_SUB_HASH_PEPPER`). Унікальним є лише підтверджений номер (`phone_verified = TRUE`). Відкритий номер ніколи не порівнюється й не логується.
 
 ---
 

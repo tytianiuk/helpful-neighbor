@@ -19,6 +19,7 @@ process.env.S3_FORCE_PATH_STYLE = 'true';
 // 64 hex-символи = 256 біт
 process.env.PII_ENCRYPTION_KEY = '0123456789abcdef'.repeat(4);
 process.env.GOOGLE_SUB_HASH_PEPPER = 'test_pepper_string';
+process.env.PHONE_HASH_PEPPER = 'test_phone_pepper_string';
 
 process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
 

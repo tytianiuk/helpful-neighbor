@@ -1,5 +1,5 @@
 import { withTransaction } from '../../shared/database/pool.js';
-import { decryptFromBuffer, encryptToBuffer } from '../../shared/crypto/pii.js';
+import { decryptFromBuffer, encryptToBuffer, hashPhone } from '../../shared/crypto/pii.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import { SessionRepository, sessionRepository } from '../auth/session.repository.js';
 import {
@@ -24,6 +24,16 @@ export interface UpdateProfileInput {
   full_name?: string;
   phone?: string;
   home_address?: string;
+}
+
+const PG_UNIQUE_VIOLATION = '23505';
+
+function phoneAlreadyUsed(): AppError {
+  return new AppError('PHONE_ALREADY_USED', 'Цей номер телефону вже підтверджено іншим акаунтом');
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === PG_UNIQUE_VIOLATION;
 }
 
 function toProfileDto(user: UserRow, profile: PiiProfileRow): UserProfileDto {
@@ -59,8 +69,10 @@ export class UsersService {
   }
 
   /**
-   * Оновлює зашифровані персональні дані. Зміна номера телефону скидає
-   * phone_verified та can_execute (вихід на лінію вимагає підтвердженого номера).
+   * Оновлює зашифровані персональні дані. Зміна номера телефону:
+   *  - відхиляється з PHONE_ALREADY_USED, якщо номер уже підтверджено іншим акаунтом;
+   *  - зберігає phone_hash для перевірки унікальності;
+   *  - скидає phone_verified та can_execute (вихід на лінію вимагає підтвердженого номера).
    */
   async updateProfile(userGuid: string, tokenHash: string, input: UpdateProfileInput): Promise<UserProfileDto> {
     const result = await withTransaction(async (client) => {
@@ -85,7 +97,12 @@ export class UsersService {
       if (input.phone !== undefined) {
         const currentPhone = current.phone_enc ? decryptFromBuffer(current.phone_enc) : null;
         if (currentPhone !== input.phone) {
+          const phoneHash = hashPhone(input.phone);
+          if (await this.users.isPhoneVerifiedByAnotherUser(phoneHash, userGuid, client)) {
+            throw phoneAlreadyUsed();
+          }
           patch.phoneEnc = encryptToBuffer(input.phone);
+          patch.phoneHash = phoneHash;
           patch.phoneVerified = false;
           if (canExecute) {
             canExecute = false;
@@ -109,23 +126,34 @@ export class UsersService {
 
   /**
    * Підтвердження телефону: phone_verified = TRUE, can_execute = TRUE.
-   * УВАГА: канал верифікації (SMS/інше) у spec відсутній, тому метод не підключений
-   * до жодного роута — потрібне рішення (ADR / оновлення spec/api-v1.md).
+   * Остаточну унікальність гарантує часткове UNIQUE-правило в БД: при конфлікті (23505)
+   * повертається PHONE_ALREADY_USED. Якщо phone_hash ще не заповнений (старі рядки),
+   * він обчислюється з розшифрованого номера.
+   * УВАГА: канал верифікації (SMS/інше) у spec відсутній, тому метод не підключений до жодного роута.
    */
   async markPhoneVerified(userGuid: string): Promise<void> {
-    await withTransaction(async (client) => {
-      const profile = await this.users.findPiiProfile(userGuid, client, true);
-      if (!profile?.phone_enc) {
-        throw new AppError('VALIDATION_ERROR', 'Спочатку вкажіть номер телефону');
+    try {
+      await withTransaction(async (client) => {
+        const profile = await this.users.findPiiProfile(userGuid, client, true);
+        if (!profile?.phone_enc) {
+          throw new AppError('VALIDATION_ERROR', 'Спочатку вкажіть номер телефону');
+        }
+        const phoneHash = profile.phone_hash ?? hashPhone(decryptFromBuffer(profile.phone_enc));
+        await this.users.updatePiiProfile(userGuid, { phoneVerified: true, phoneHash }, client);
+        await this.users.setCanExecute(userGuid, true, client);
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw phoneAlreadyUsed();
       }
-      await this.users.updatePiiProfile(userGuid, { phoneVerified: true }, client);
-      await this.users.setCanExecute(userGuid, true, client);
-    });
+      throw err;
+    }
   }
 
   /**
    * Повне GDPR-видалення в одній ACID-транзакції:
-   * pii_profiles → DELETE; order_pii → exact_address_enc = NULL, wiped_at = NOW();
+   * pii_profiles → DELETE (разом із phone_hash, номер звільняється);
+   * order_pii → exact_address_enc = NULL, wiped_at = NOW();
    * users.is_anonymized = TRUE. Після коміту видаляється поточна сесія в Redis.
    */
   async deleteAccount(userGuid: string, tokenHash: string): Promise<void> {

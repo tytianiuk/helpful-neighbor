@@ -45,6 +45,7 @@ const envSchema = z.object({
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, 'PII_ENCRYPTION_KEY має бути 64 hex-символи (256 біт для AES-256-GCM)'),
   GOOGLE_SUB_HASH_PEPPER: z.string().min(8),
+  PHONE_HASH_PEPPER: z.string().min(16),
 
   // Автентифікація Google OAuth 2.0
   GOOGLE_CLIENT_ID: z.string().min(1),

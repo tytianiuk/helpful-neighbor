@@ -50,6 +50,12 @@ describe('UsersRepository', () => {
     expect(lastCall(db).sql).toMatch(/FOR UPDATE/);
   });
 
+  it('findPiiProfile: вибирає phone_hash', async () => {
+    const db = fakeDb();
+    await repo.findPiiProfile(GUID, db as never);
+    expect(lastCall(db).sql).toMatch(/phone_hash/);
+  });
+
   it('insertPiiProfile: передає лише анонімні ідентифікатори та зашифроване ім\'я', async () => {
     const db = fakeDb();
     const enc = Buffer.from('enc');
@@ -66,7 +72,29 @@ describe('UsersRepository', () => {
     const { sql, params } = lastCall(db);
 
     expect(sql).toMatch(/COALESCE\(\$2, full_name_enc\)/);
-    expect(params).toEqual([GUID, null, null, null, false]);
+    expect(sql).toMatch(/phone_hash\s*=\s*COALESCE\(\$4, phone_hash\)/);
+    expect(params).toEqual([GUID, null, null, null, null, false]);
+  });
+
+  it('updatePiiProfile: передає phone_hash четвертим параметром', async () => {
+    const db = fakeDb([{ user_guid: GUID }]);
+    await repo.updatePiiProfile(GUID, { phoneHash: 'abc' }, db as never);
+    expect(lastCall(db).params).toEqual([GUID, null, null, 'abc', null, null]);
+  });
+
+  it('isPhoneVerifiedByAnotherUser: шукає за хешем серед підтверджених, виключаючи себе', async () => {
+    const db = fakeDb([{ taken: true }]);
+    expect(await repo.isPhoneVerifiedByAnotherUser('hash', GUID, db as never)).toBe(true);
+    const { sql, params } = lastCall(db);
+
+    expect(sql).toMatch(/phone_hash\s*=\s*\$1/);
+    expect(sql).toMatch(/phone_verified\s*=\s*TRUE/);
+    expect(sql).toMatch(/user_guid\s*<>\s*\$2/);
+    expect(params).toEqual(['hash', GUID]);
+  });
+
+  it('isPhoneVerifiedByAnotherUser: false, якщо рядків немає', async () => {
+    expect(await repo.isPhoneVerifiedByAnotherUser('h', GUID, fakeDb() as never)).toBe(false);
   });
 
   it('deletePiiProfile: повертає кількість видалених рядків', async () => {
