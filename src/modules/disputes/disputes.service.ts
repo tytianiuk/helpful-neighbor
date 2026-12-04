@@ -57,7 +57,10 @@ export class DisputesService {
   }
 
   private async photoUrl(row: DisputeDetailsRow): Promise<string | null> {
-    return row.photo_s3_key ? this.reports.presignGet(row.photo_s3_key) : null;
+    if (!row.photo_s3_key) return null;
+    // Поки спір відкритий, оригінал у reports/ може зникнути за lifecycle — віддаємо копію.
+    const key = row.resolved_at ? row.photo_s3_key : this.reports.evidenceKey(row.photo_s3_key);
+    return this.reports.presignGet(key);
   }
 
   private async requireActiveUser(userGuid: string) {

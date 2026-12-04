@@ -1,12 +1,16 @@
 /** Інтеграційні тести маршрутів спорів (`docker compose up -d`). */
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { DeleteObjectCommand, GetBucketLifecycleConfigurationCommand } from '@aws-sdk/client-s3';
+import { describe, expect, it, vi } from 'vitest';
 import { pool } from '../../shared/database/pool.js';
+import { reportsRepository } from '../../shared/s3/reports.repository.js';
+import { s3, S3_BUCKET } from '../../shared/s3/client.js';
 import {
   ADDRESS,
   PHONE,
   app,
   auditTrail,
+  createCustomer,
   createExecutor,
   createModerator,
   expectWiped,
@@ -194,5 +198,123 @@ describe('POST /admin/disputes/:id/resolve', () => {
     expect((await resolve(moderator, randomUUID(), 'REFUND_CUSTOMER')).statusCode).toBe(404);
     expect((await resolve(moderator, disputeId, 'RESOLVED')).statusCode).toBe(400);
     expect(await sagaSteps(id)).toEqual({ HOLD: 'SUCCEEDED' });
+  });
+});
+
+async function photoKeys(orderId: string) {
+  const result = await pool.query<{ photo_s3_key: string }>('SELECT photo_s3_key FROM orders WHERE id = $1', [orderId]);
+  const original = result.rows[0]!.photo_s3_key;
+  return { original, evidence: reportsRepository.evidenceKey(original) };
+}
+
+/** Імітація lifecycle: оригінал видалено. */
+const expireObject = (key: string) => s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: key }));
+
+describe('Фотозвіт на час спору (nfr.md §9)', () => {
+  it('lifecycle бакета не охоплює disputes/', async () => {
+    const config = await s3.send(new GetBucketLifecycleConfigurationCommand({ Bucket: S3_BUCKET }));
+    const prefixes = config.Rules!.map((rule) => rule.Filter?.Prefix ?? '');
+
+    expect(prefixes).toContain('reports/');
+    expect(prefixes.filter((prefix) => 'disputes/'.startsWith(prefix))).toEqual([]);
+  });
+
+  it.each(['PAYOUT_EXECUTOR', 'REFUND_CUSTOMER'])(
+    'копія переживає видалення оригіналу; після %s фото знову в reports/',
+    async (resolution) => {
+      const { customer, id, disputeId } = await disputedOrder();
+      const { original, evidence } = await photoKeys(id);
+      expect(evidence).toMatch(new RegExp(`^disputes/${id}/`));
+      expect(await reportsRepository.head(evidence)).toMatchObject({ size: 1024, contentType: 'image/jpeg' });
+
+      await expireObject(original);
+      for (const url of [`/disputes/${disputeId}`, `/orders/${id}`]) {
+        const photoUrl: string = (await get(customer, url)).json().photo_url;
+        expect(photoUrl).toContain(`/${evidence}?`);
+        expect((await fetch(photoUrl)).status).toBe(200);
+      }
+
+      await resolve(await createModerator(), disputeId, resolution);
+      expect(await reportsRepository.head(original)).toMatchObject({ size: 1024 });
+      expect(await reportsRepository.head(evidence)).toBeNull();
+      expect((await get(customer, `/disputes/${disputeId}`)).json().photo_url).toContain(`/${original}?`);
+    },
+  );
+
+  it('якщо копію зробити не вдалося, спір не відкривається і запит можна повторити', async () => {
+    const { customer, id } = await pendingConfirmationOrder();
+    const failure = vi.spyOn(reportsRepository, 'preserveEvidence').mockRejectedValueOnce(new Error('S3 down'));
+    const key = randomUUID();
+
+    expect((await open(customer, id, key)).statusCode).toBe(500);
+    expect(await disputeCount(id)).toBe(0);
+    expect((await open(customer, id, key)).statusCode).toBe(201);
+    failure.mockRestore();
+  });
+
+  it('чужий запит не створює копію', async () => {
+    const { id } = await pendingConfirmationOrder();
+    await open(await createExecutor(), id);
+
+    expect(await reportsRepository.head((await photoKeys(id)).evidence)).toBeNull();
+  });
+});
+
+describe('DELETE /me і спори', () => {
+  const reasonOf = async (disputeId: string) =>
+    (await pool.query('SELECT reason FROM disputes WHERE id = $1', [disputeId])).rows[0].reason;
+  const deleteMe = (user: TestUser) => app.inject({ method: 'DELETE', url: '/api/v1/me', headers: user.headers });
+
+  it.each(['customer', 'executor'] as const)(
+    '%s: 409 під час відкритого спору без жодних змін; після вердикту 204 і [REDACTED]',
+    async (role) => {
+      const flow = await disputedOrder();
+      const user = flow[role];
+
+      const blocked = await deleteMe(user);
+      expect(blocked.statusCode).toBe(409);
+      expect(blocked.json().error.code).toBe('ACTIVE_DISPUTE_EXISTS');
+      expect(await reasonOf(flow.disputeId)).toBe(REASON);
+      expect((await get(user, '/me')).statusCode).toBe(200); // профіль і сесія на місці
+
+      await resolve(await createModerator(), flow.disputeId, 'REFUND_CUSTOMER');
+
+      expect((await deleteMe(user)).statusCode).toBe(204);
+      expect(await reasonOf(flow.disputeId)).toBe('[REDACTED]');
+      expect((await get(user, '/me')).statusCode).toBe(401);
+    },
+  );
+
+  it('сторонній видаляється, чужі спори не змінюються', async () => {
+    const { disputeId } = await disputedOrder();
+
+    expect((await deleteMe(await createCustomer())).statusCode).toBe(204);
+    expect(await reasonOf(disputeId)).toBe(REASON);
+  });
+
+  it('видалення чекає на незавершене відкриття спору й отримує 409', async () => {
+    const { customer, executor, id } = await pendingConfirmationOrder();
+    const opening = await pool.connect();
+    let deletion: ReturnType<typeof deleteMe> | undefined;
+    let finished = false;
+    try {
+      await opening.query('BEGIN');
+      await opening.query(`UPDATE orders SET status = 'DISPUTED' WHERE id = $1`, [id]);
+      await opening.query('INSERT INTO disputes (order_id, opened_by_guid, reason) VALUES ($1, $2, $3)', [
+        id,
+        customer.guid,
+        REASON,
+      ]);
+
+      deletion = deleteMe(executor);
+      void deletion.then(() => (finished = true));
+      await new Promise((done) => setTimeout(done, 300));
+      expect(finished).toBe(false);
+
+      await opening.query('COMMIT');
+    } finally {
+      opening.release();
+    }
+    expect((await deletion).statusCode).toBe(409);
   });
 });

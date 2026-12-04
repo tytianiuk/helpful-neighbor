@@ -423,6 +423,13 @@ export class OrdersService {
   async openDispute(userGuid: string, key: string, orderId: string, reason: string) {
     await this.requireActiveUser(userGuid);
     const scope = this.scope(userGuid, key, 'OPEN_DISPUTE', [orderId, reason]);
+
+    // Доказ копіюється до переходу (поза транзакцією): без захищеного фото спір не відкривається.
+    const current = await this.orders.findById(orderId);
+    if (current?.customer_guid === userGuid && current.status === 'PENDING_CONFIRMATION' && current.photo_s3_key) {
+      await this.reports.preserveEvidence(current.photo_s3_key);
+    }
+
     return this.idempotent(
       scope,
       orderId,
@@ -461,7 +468,18 @@ export class OrdersService {
 
     if (to === 'COMPLETED') await this.saga.settleCompletion(orderId);
     else await this.saga.settleRefund(orderId);
+    await this.releaseEvidence(dispute.photo_s3_key);
     return result;
+  }
+
+  /** Вердикт уже зафіксовано, тому збій S3 не ламає відповідь: копія лишається в disputes/. */
+  private async releaseEvidence(photoKey: string | null): Promise<void> {
+    if (!photoKey) return;
+    try {
+      await this.reports.releaseEvidence(photoKey);
+    } catch (err) {
+      console.error(`Не вдалося повернути фото ${photoKey} під lifecycle після спору:`, err);
+    }
   }
 
   // ─── Читання ───
@@ -473,7 +491,9 @@ export class OrdersService {
     if (order.customer_guid !== userGuid && order.executor_guid !== userGuid) throw forbidden();
     return {
       ...toOrderDto(order),
-      photo_url: order.photo_s3_key ? await this.reports.presignGet(order.photo_s3_key) : null,
+      photo_url: order.photo_s3_key
+        ? await this.reports.presignGet(this.photoKey(order.status, order.photo_s3_key))
+        : null,
       private_details: await this.privateDetails(order, userGuid),
     };
   }
@@ -493,6 +513,11 @@ export class OrdersService {
       excludeCustomerGuid: userGuid,
     });
     return { items: rows.map((row) => ({ ...row, search_expires_at: row.search_expires_at.toISOString() })) };
+  }
+
+  /** Під час спору оригінал у reports/ міг уже зникнути, тому віддається копія. */
+  private photoKey(status: OrderStatus, key: string): string {
+    return status === 'DISPUTED' ? this.reports.evidenceKey(key) : key;
   }
 
   // ─── Спільні перевірки ───

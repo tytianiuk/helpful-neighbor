@@ -4,10 +4,10 @@ vi.mock('../../shared/database/pool.js', () => ({
   pool: {},
   withTransaction: async (fn: (client: unknown) => unknown) => fn({}),
 }));
-vi.mock('../../shared/redis/client.js', () => ({ redis: { lpush: vi.fn() } }));
+vi.mock('../../shared/redis/client.js', () => ({ redis: { lpush: vi.fn() }, createRedisConnection: vi.fn() }));
 
 import { redis } from '../../shared/redis/client.js';
-import { PAYMENT_RETRY_QUEUE, PaymentRetryQueue } from './payment-retry.queue.js';
+import { MAX_RETRY_ATTEMPTS, PAYMENT_RETRY_QUEUE, PaymentRetryQueue } from './payment-retry.queue.js';
 import { PaymentSagaService } from './payment-saga.service.js';
 import type { SagaStepRow, SagaStepType } from './saga-steps.repository.js';
 
@@ -34,7 +34,9 @@ describe('PaymentSagaService', () => {
     markFailed: vi.fn(),
     recordError: vi.fn(),
     compensateHold: vi.fn(),
+    findById: vi.fn(async (id: string) => Object.values(rows).find((row) => row.id === id) ?? null),
   };
+  const audit = { insertAudit: vi.fn() };
   const queue = { push: vi.fn() };
   let saga: PaymentSagaService;
 
@@ -42,7 +44,7 @@ describe('PaymentSagaService', () => {
     vi.clearAllMocks();
     rows = {};
     for (const call of Object.values(gateway)) call.mockResolvedValue({ gatewayTxId: 'tx' });
-    saga = new PaymentSagaService(gateway, steps as never, queue as never, 50);
+    saga = new PaymentSagaService(gateway, steps as never, queue as never, 50, audit);
   });
 
   describe('HOLD', () => {
@@ -81,12 +83,29 @@ describe('PaymentSagaService', () => {
       expect(steps.insertPending.mock.invocationCallOrder[0]!).toBeLessThan(gateway.payout.mock.invocationCallOrder[0]!);
     });
 
+    it('FAILED CAPTURE: PAYOUT не створюється', async () => {
+      rows.CAPTURE = step('CAPTURE', 'FAILED');
+      await saga.settleCompletion(ORDER);
+
+      expect(steps.insertPending).not.toHaveBeenCalled();
+      expect(gateway.payout).not.toHaveBeenCalled();
+    });
+
+    it('крок, уже переданий черзі, повтор запиту не виконує напряму', async () => {
+      rows.CAPTURE = { ...step('CAPTURE'), error_message: '503' };
+      await saga.settleCompletion(ORDER);
+
+      expect(gateway.capture).not.toHaveBeenCalled();
+      expect(queue.push).not.toHaveBeenCalled();
+    });
+
     it('збій CAPTURE: PAYOUT не виконується', async () => {
       gateway.capture.mockRejectedValue(new Error('503'));
       await saga.settleCompletion(ORDER);
 
       expect(gateway.payout).not.toHaveBeenCalled();
       expect(steps.recordError).toHaveBeenCalledWith('step-CAPTURE', '503');
+      expect(queue.push).toHaveBeenCalledWith('step-CAPTURE');
       expect(steps.markSucceeded).not.toHaveBeenCalled();
     });
 
@@ -130,9 +149,69 @@ describe('PaymentSagaService', () => {
     });
   });
 
-  it('PaymentRetryQueue: LPUSH queue:payment_retries', async () => {
-    await new PaymentRetryQueue().push('step-1');
-    expect(redis.lpush).toHaveBeenCalledWith(PAYMENT_RETRY_QUEUE, JSON.stringify({ saga_step_id: 'step-1' }));
+  describe('retry (PaymentRetryWorker)', () => {
+    beforeEach(() => {
+      rows.CAPTURE = { ...step('CAPTURE'), error_message: '503' };
+    });
+
+    it('успішний CAPTURE: аудит і одразу PAYOUT з тими самими ключами', async () => {
+      await saga.retry('step-CAPTURE', 1);
+
+      expect(gateway.capture).toHaveBeenCalledWith(15_000, `${ORDER}:CAPTURE`);
+      expect(gateway.payout).toHaveBeenCalledWith(15_000, `${ORDER}:PAYOUT`);
+      expect(audit.insertAudit).toHaveBeenCalledWith(
+        ORDER,
+        null,
+        'PAYMENT_RETRY_SUCCEEDED',
+        { saga_step_id: 'step-CAPTURE', step_type: 'CAPTURE', attempt: 1 },
+        expect.anything(),
+      );
+    });
+
+    it('невдача: наступна спроба в черзі', async () => {
+      gateway.capture.mockRejectedValue(new Error('503'));
+      await saga.retry('step-CAPTURE', 2);
+
+      expect(queue.push).toHaveBeenCalledWith('step-CAPTURE', 3);
+      expect(steps.markFailed).not.toHaveBeenCalled();
+    });
+
+    it('остання спроба: FAILED, аудит, черга порожня, PAYOUT не виконується', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      gateway.capture.mockRejectedValue(new Error('503'));
+      await saga.retry('step-CAPTURE', MAX_RETRY_ATTEMPTS);
+
+      expect(steps.markFailed).toHaveBeenCalledWith('step-CAPTURE', '503', expect.anything());
+      expect(audit.insertAudit.mock.calls[0]![2]).toBe('PAYMENT_RETRY_EXHAUSTED');
+      expect(queue.push).not.toHaveBeenCalled();
+      expect(gateway.payout).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it('REFUND: після успіху HOLD компенсується', async () => {
+      rows.REFUND = step('REFUND');
+      await saga.retry('step-REFUND', 1);
+
+      expect(steps.compensateHold).toHaveBeenCalledWith(ORDER, expect.anything());
+    });
+
+    it('невідомий або FAILED крок ігнорується', async () => {
+      rows.CAPTURE = step('CAPTURE', 'FAILED');
+      await saga.retry('step-CAPTURE', 1);
+      await saga.retry('missing', 1);
+
+      for (const call of Object.values(gateway)) expect(call).not.toHaveBeenCalled();
+    });
+  });
+
+  it('PaymentRetryQueue: LPUSH queue:payment_retries з номером спроби та затримкою', async () => {
+    const queueWithClock = new PaymentRetryQueue(() => 1_000);
+    for (const attempt of [1, 2, 3, 4]) await queueWithClock.push('step-1', attempt);
+
+    const pushed = vi.mocked(redis.lpush).mock.calls.map(([, value]) => JSON.parse(String(value)));
+    expect(pushed.map((task) => task.not_before - 1_000)).toEqual([5_000, 15_000, 60_000, 300_000]);
+    expect(pushed[0]).toEqual({ saga_step_id: 'step-1', attempt: 1, not_before: 6_000 });
+    expect(MAX_RETRY_ATTEMPTS).toBe(4);
     expect(PAYMENT_RETRY_QUEUE).toBe('queue:payment_retries');
   });
 });

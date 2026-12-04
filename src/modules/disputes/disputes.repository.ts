@@ -42,6 +42,34 @@ export class DisputesRepository {
     return result.rows;
   }
 
+  /**
+   * Чи є користувач учасником відкритого спору. Блокує замовлення, де спір є або може з'явитися,
+   * щоб паралельне відкриття спору не проскочило між перевіркою та видаленням акаунта.
+   */
+  async lockAndCheckOpenByParticipant(userGuid: string, db: Queryable): Promise<boolean> {
+    const result = await (db as Pool).query<{ status: OrderStatus }>(
+      `SELECT status FROM orders
+        WHERE (customer_guid = $1 OR executor_guid = $1)
+          AND status IN ('PENDING_CONFIRMATION', 'DISPUTED')
+        ORDER BY id
+          FOR UPDATE`,
+      [userGuid],
+    );
+    return result.rows.some((row) => row.status === 'DISPUTED');
+  }
+
+  /** GDPR: вільний текст причини може містити PII, тому затирається разом з акаунтом. */
+  async redactReasonsByUser(userGuid: string, db: Queryable): Promise<number> {
+    const result = await (db as Pool).query(
+      `UPDATE disputes d
+          SET reason = '[REDACTED]'
+         FROM orders o
+        WHERE o.id = d.order_id AND (d.opened_by_guid = $1 OR o.customer_guid = $1 OR o.executor_guid = $1)`,
+      [userGuid],
+    );
+    return result.rowCount ?? 0;
+  }
+
   async insert(orderId: string, openedByGuid: string, reason: string, db: Queryable): Promise<string> {
     const result = await (db as Pool).query<{ id: string }>(
       `INSERT INTO disputes (order_id, opened_by_guid, reason) VALUES ($1, $2, $3) RETURNING id`,

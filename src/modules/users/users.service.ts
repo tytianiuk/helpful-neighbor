@@ -2,6 +2,7 @@ import { withTransaction } from '../../shared/database/pool.js';
 import { decryptFromBuffer, encryptToBuffer, hashPhone } from '../../shared/crypto/pii.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import { SessionRepository, sessionRepository } from '../auth/session.repository.js';
+import { DisputesRepository, disputesRepository } from '../disputes/disputes.repository.js';
 import { connectionHub } from '../realtime/connection-hub.js';
 import {
   UsersRepository,
@@ -53,6 +54,7 @@ export class UsersService {
   constructor(
     private readonly users: UsersRepository = usersRepository,
     private readonly sessions: SessionRepository = sessionRepository,
+    private readonly disputes: DisputesRepository = disputesRepository,
   ) {}
 
   /** Профіль поточного користувача з розшифрованими власними PII. */
@@ -155,16 +157,25 @@ export class UsersService {
    * Повне GDPR-видалення в одній ACID-транзакції:
    * pii_profiles → DELETE (разом із phone_hash, номер звільняється);
    * order_pii → exact_address_enc = NULL, wiped_at = NOW();
+   * disputes.reason → '[REDACTED]' (спори, де користувач замовник або виконавець);
    * users.is_anonymized = TRUE. Після коміту видаляється поточна сесія в Redis.
+   * Поки користувач є учасником відкритого спору, видалення відхиляється з ACTIVE_DISPUTE_EXISTS
+   * (GDPR ст. 17(3)(e)).
    */
   async deleteAccount(userGuid: string, tokenHash: string): Promise<void> {
     await withTransaction(async (client) => {
+      // Порядок блокувань orders → users такий самий, як у переходах FSM, інакше можливий deadlock.
+      const disputed = await this.disputes.lockAndCheckOpenByParticipant(userGuid, client);
       const user = await this.users.findUserById(userGuid, client, true);
       if (!user || user.is_anonymized) {
         throw new AppError('UNAUTHORIZED', 'Сесія недійсна');
       }
+      if (disputed) {
+        throw new AppError('ACTIVE_DISPUTE_EXISTS', 'Акаунт можна видалити лише після вирішення відкритого спору');
+      }
       await this.users.deletePiiProfile(userGuid, client);
       await this.users.wipeOrderPiiByCustomer(userGuid, client);
+      await this.disputes.redactReasonsByUser(userGuid, client);
       await this.users.markAnonymized(userGuid, client);
     });
     connectionHub.disconnectUser(userGuid);

@@ -1,6 +1,7 @@
 import { withTransaction } from '../../shared/database/pool.js';
+import { ordersRepository, type OrdersRepository } from '../orders/orders.repository.js';
 import { paymentGateway, type GatewayResult, type PaymentGateway } from './payment-gateway.js';
-import { PaymentRetryQueue, paymentRetryQueue } from './payment-retry.queue.js';
+import { MAX_RETRY_ATTEMPTS, PaymentRetryQueue, paymentRetryQueue } from './payment-retry.queue.js';
 import { SagaStepsRepository, sagaStepsRepository, type SagaStepRow } from './saga-steps.repository.js';
 
 export const GATEWAY_TIMEOUT_MS = 5_000;
@@ -17,6 +18,7 @@ export class PaymentSagaService {
     private readonly steps: SagaStepsRepository = sagaStepsRepository,
     private readonly retries: PaymentRetryQueue = paymentRetryQueue,
     private readonly timeoutMs: number = GATEWAY_TIMEOUT_MS,
+    private readonly audit: Pick<OrdersRepository, 'insertAudit'> = ordersRepository,
   ) {}
 
   /** HOLD: лише виклик шлюзу; результат записує сценарій створення разом із переходом FSM. */
@@ -31,27 +33,18 @@ export class PaymentSagaService {
       if (!capture) return;
 
       if (capture.status === 'PENDING') {
-        const outcome = await this.call(() => this.gateway.capture(capture.amount, capture.idempotency_key));
+        if (capture.error_message) return; // повтор уже за PaymentRetryWorker
+        const outcome = await this.send(capture);
         if (!outcome.ok) {
-          // Крок лишається PENDING для повтору з тим самим ключем; PAYOUT без CAPTURE не виконується.
-          await this.steps.recordError(capture.id, outcome.error);
+          await this.enqueueRetry(capture, outcome.error);
           return;
         }
         await this.steps.markSucceeded(capture.id, outcome.gatewayTxId);
+      } else if (capture.status !== 'SUCCEEDED') {
+        return; // PAYOUT без успішного CAPTURE не виконується
       }
 
-      const payout = await withTransaction(async (client) => {
-        const existing = await this.steps.find(orderId, 'PAYOUT', client);
-        return existing ?? this.steps.insertPending(orderId, 'PAYOUT', capture.amount, client);
-      });
-      if (payout.status !== 'PENDING') return;
-
-      const outcome = await this.call(() => this.gateway.payout(payout.amount, payout.idempotency_key));
-      if (!outcome.ok) {
-        await this.enqueueRetry(payout, outcome.error);
-        return;
-      }
-      await this.steps.markSucceeded(payout.id, outcome.gatewayTxId);
+      await this.payOut(capture);
     });
   }
 
@@ -59,9 +52,9 @@ export class PaymentSagaService {
   async settleRefund(orderId: string): Promise<void> {
     await this.safely(orderId, async () => {
       const refund = await this.steps.find(orderId, 'REFUND');
-      if (!refund || refund.status !== 'PENDING') return;
+      if (!refund || refund.status !== 'PENDING' || refund.error_message) return;
 
-      const outcome = await this.call(() => this.gateway.refund(refund.amount, refund.idempotency_key));
+      const outcome = await this.send(refund);
       if (!outcome.ok) {
         await this.enqueueRetry(refund, outcome.error);
         return;
@@ -73,9 +66,69 @@ export class PaymentSagaService {
     });
   }
 
+  /**
+   * Повтор кроку з черги (PaymentRetryWorker) з тим самим idempotency_key.
+   * Після MAX_RETRY_ATTEMPTS невдач крок стає FAILED. Збої БД прокидаються воркеру.
+   */
+  async retry(stepId: string, attempt: number): Promise<void> {
+    const step = await this.steps.findById(stepId);
+    if (!step || step.step_type === 'HOLD') return;
+
+    if (step.status === 'PENDING') {
+      const outcome = await this.send(step);
+      const meta = { saga_step_id: step.id, step_type: step.step_type, attempt };
+
+      if (!outcome.ok) {
+        if (attempt < MAX_RETRY_ATTEMPTS) {
+          await this.retries.push(step.id, attempt + 1);
+          await this.steps.recordError(step.id, outcome.error);
+          return;
+        }
+        await withTransaction(async (client) => {
+          await this.steps.markFailed(step.id, outcome.error, client);
+          await this.audit.insertAudit(step.order_id, null, 'PAYMENT_RETRY_EXHAUSTED', meta, client);
+        });
+        console.error(`Payment Saga: ${step.idempotency_key} не виконано після ${attempt} повторів`);
+        return;
+      }
+
+      await withTransaction(async (client) => {
+        await this.steps.markSucceeded(step.id, outcome.gatewayTxId, client);
+        if (step.step_type === 'REFUND') await this.steps.compensateHold(step.order_id, client);
+        await this.audit.insertAudit(step.order_id, null, 'PAYMENT_RETRY_SUCCEEDED', meta, client);
+      });
+    } else if (step.status !== 'SUCCEEDED') {
+      return;
+    }
+
+    if (step.step_type === 'CAPTURE') await this.payOut(step);
+  }
+
+  /** Крок PAYOUT створюється після успішного CAPTURE; наявний у черзі чи завершений не повторюється. */
+  private async payOut(capture: SagaStepRow): Promise<void> {
+    const payout = await withTransaction(async (client) => {
+      const existing = await this.steps.find(capture.order_id, 'PAYOUT', client);
+      return existing ?? this.steps.insertPending(capture.order_id, 'PAYOUT', capture.amount, client);
+    });
+    if (payout.status !== 'PENDING' || payout.error_message) return;
+
+    const outcome = await this.send(payout);
+    if (!outcome.ok) {
+      await this.enqueueRetry(payout, outcome.error);
+      return;
+    }
+    await this.steps.markSucceeded(payout.id, outcome.gatewayTxId);
+  }
+
+  private send(step: SagaStepRow): Promise<GatewayOutcome> {
+    const operation = { HOLD: 'hold', CAPTURE: 'capture', PAYOUT: 'payout', REFUND: 'refund' } as const;
+    return this.call(() => this.gateway[operation[step.step_type]](step.amount, step.idempotency_key));
+  }
+
+  /** Спершу черга, потім позначка: якщо Redis недоступний, крок лишається доступним для прямого повтору. */
   private async enqueueRetry(step: SagaStepRow, error: string): Promise<void> {
-    await this.steps.recordError(step.id, error);
     await this.retries.push(step.id);
+    await this.steps.recordError(step.id, error);
   }
 
   private async safely(orderId: string, run: () => Promise<void>): Promise<void> {

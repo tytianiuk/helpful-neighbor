@@ -11,9 +11,11 @@ export interface SagaStepRow {
   status: SagaStepStatus;
   amount: number;
   idempotency_key: string;
+  /** Непорожнє в PENDING-кроці означає, що повтор уже передано черзі. */
+  error_message?: string | null;
 }
 
-const COLUMNS = 'id, order_id, step_type, status, amount, idempotency_key';
+const COLUMNS = 'id, order_id, step_type, status, amount, idempotency_key, error_message';
 
 export class SagaStepsRepository {
   async insertPending(orderId: string, stepType: SagaStepType, amount: number, db: Queryable): Promise<SagaStepRow> {
@@ -34,6 +36,11 @@ export class SagaStepsRepository {
     return result.rows[0] ?? null;
   }
 
+  async findById(stepId: string, db: Queryable = pool): Promise<SagaStepRow | null> {
+    const result = await (db as Pool).query<SagaStepRow>(`SELECT ${COLUMNS} FROM saga_steps WHERE id = $1`, [stepId]);
+    return result.rows[0] ?? null;
+  }
+
   async markSucceeded(stepId: string, gatewayTxId: string, db: Queryable = pool): Promise<void> {
     await (db as Pool).query(
       `UPDATE saga_steps SET status = 'SUCCEEDED', gateway_tx_id = $2, error_message = NULL WHERE id = $1`,
@@ -42,10 +49,10 @@ export class SagaStepsRepository {
   }
 
   async markFailed(stepId: string, errorMessage: string, db: Queryable = pool): Promise<void> {
-    await (db as Pool).query(`UPDATE saga_steps SET status = 'FAILED', error_message = $2 WHERE id = $1`, [
-      stepId,
-      errorMessage,
-    ]);
+    await (db as Pool).query(
+      `UPDATE saga_steps SET status = 'FAILED', error_message = $2 WHERE id = $1 AND status = 'PENDING'`,
+      [stepId, errorMessage],
+    );
   }
 
   /** Тимчасовий збій: крок лишається PENDING, фіксується тільки причина. */

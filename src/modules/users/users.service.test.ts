@@ -18,6 +18,7 @@ vi.mock('../auth/session.repository.js', () => ({
 import { decryptFromBuffer, encryptToBuffer, hashPhone } from '../../shared/crypto/pii.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import type { SessionRepository } from '../auth/session.repository.js';
+import type { DisputesRepository } from '../disputes/disputes.repository.js';
 import type {
   PiiProfileRow,
   UpdatePiiProfileInput,
@@ -90,13 +91,18 @@ describe('UsersService', () => {
   let repo: ReturnType<typeof makeRepo>;
   let sessions: ReturnType<typeof makeSessions>;
   let service: UsersService;
+  const disputes = { redactReasonsByUser: vi.fn(), lockAndCheckOpenByParticipant: vi.fn() };
 
   beforeEach(() => {
     vi.clearAllMocks();
     withTransactionMock.mockImplementation(async (fn: (c: unknown) => unknown) => fn(fakeClient));
     repo = makeRepo();
     sessions = makeSessions();
-    service = new UsersService(repo as unknown as UsersRepository, sessions as unknown as SessionRepository);
+    service = new UsersService(
+      repo as unknown as UsersRepository,
+      sessions as unknown as SessionRepository,
+      disputes as unknown as DisputesRepository,
+    );
   });
 
   describe('getProfile', () => {
@@ -345,6 +351,8 @@ describe('UsersService', () => {
       repo.deletePiiProfile.mockImplementation(async () => (calls.push('deletePii'), 1));
       repo.wipeOrderPiiByCustomer.mockImplementation(async () => (calls.push('wipeOrderPii'), 2));
       repo.markAnonymized.mockImplementation(async () => void calls.push('anonymize'));
+      disputes.lockAndCheckOpenByParticipant.mockImplementation(async () => (calls.push('checkDisputes'), false));
+      disputes.redactReasonsByUser.mockImplementation(async () => (calls.push('redactDisputes'), 1));
       withTransactionMock.mockImplementation(async (fn: (c: unknown) => unknown) => {
         calls.push('BEGIN');
         const result = await fn(fakeClient);
@@ -355,13 +363,29 @@ describe('UsersService', () => {
 
       await service.deleteAccount(USER_GUID, TOKEN_HASH);
 
-      expect(calls).toEqual(['BEGIN', 'findUser', 'deletePii', 'wipeOrderPii', 'anonymize', 'COMMIT', 'deleteSession']);
+      expect(calls).toEqual(['BEGIN', 'checkDisputes', 'findUser', 'deletePii', 'wipeOrderPii', 'redactDisputes', 'anonymize', 'COMMIT', 'deleteSession']);
       expect(withTransactionMock).toHaveBeenCalledTimes(1);
       expect(repo.findUserById).toHaveBeenCalledWith(USER_GUID, fakeClient, true);
       expect(repo.deletePiiProfile).toHaveBeenCalledWith(USER_GUID, fakeClient);
       expect(repo.wipeOrderPiiByCustomer).toHaveBeenCalledWith(USER_GUID, fakeClient);
       expect(repo.markAnonymized).toHaveBeenCalledWith(USER_GUID, fakeClient);
+      expect(disputes.redactReasonsByUser).toHaveBeenCalledWith(USER_GUID, fakeClient);
       expect(sessions.delete).toHaveBeenCalledWith(TOKEN_HASH);
+    });
+
+    it('відкритий спір: 409 ACTIVE_DISPUTE_EXISTS без змін і без видалення сесії', async () => {
+      repo.findUserById.mockResolvedValue(userRow());
+      disputes.lockAndCheckOpenByParticipant.mockResolvedValueOnce(true);
+
+      await expect(service.deleteAccount(USER_GUID, TOKEN_HASH)).rejects.toMatchObject({
+        code: 'ACTIVE_DISPUTE_EXISTS',
+        statusCode: 409,
+      });
+      expect(repo.deletePiiProfile).not.toHaveBeenCalled();
+      expect(repo.wipeOrderPiiByCustomer).not.toHaveBeenCalled();
+      expect(disputes.redactReasonsByUser).not.toHaveBeenCalled();
+      expect(repo.markAnonymized).not.toHaveBeenCalled();
+      expect(sessions.delete).not.toHaveBeenCalled();
     });
 
     it('збій транзакції: сесія не видаляється, помилка пробрасується', async () => {

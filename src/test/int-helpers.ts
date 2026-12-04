@@ -39,7 +39,9 @@ export function setupIntegration(): void {
 
   afterAll(async () => {
     for (const key of uploadedKeys) {
-      await s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: key }));
+      for (const object of [key, key.replace(/^reports\//, 'disputes/')]) {
+        await s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: object }));
+      }
     }
     for (const user of users) {
       await redis.del(sessionKey(user.tokenHash), `executor:online:${user.guid}`);

@@ -67,6 +67,7 @@ services:
       - -c
       - |
         aws --endpoint-url=http://s3:4566 s3 mb s3://${S3_BUCKET:-neighbor-reports} || true
+        # Лише reports/: копії доказів відкритих спорів у disputes/ не мають видалятися
         aws --endpoint-url=http://s3:4566 s3api put-bucket-lifecycle-configuration \
           --bucket ${S3_BUCKET:-neighbor-reports} \
           --lifecycle-configuration '{"Rules":[{"ID":"expire-reports-14d","Status":"Enabled","Filter":{"Prefix":"reports/"},"Expiration":{"Days":14}}]}'
