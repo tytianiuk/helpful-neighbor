@@ -2,7 +2,7 @@
 
 Гіперлокальна платформа мікродоручень (вигул тварин, доставка продуктів, дрібна побутова допомога) у радіусі **2 км**. Проєкт реалізується за підходом **Architecture & Specs as Code**.
 
-**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери). PWA-клієнт — наступний етап.
+**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram у mock-режимі). PWA-клієнт — наступний етап.
 
 ## Технологічний стек
 
@@ -25,18 +25,18 @@ src/
 ├── shared/        # crypto, database, redis, s3, errors
 ├── modules/
 │   ├── auth/      # Google OAuth 2.0, сесії
-│   ├── users/     # Профіль, PII, GDPR-видалення
+│   ├── users/     # Профіль, PII, Telegram-верифікація, GDPR-видалення
 │   ├── orders/    # FSM, замовлення, присутність виконавця, пошук поблизу
 │   ├── payments/  # Payment Saga, черга повторів, заглушка шлюзу
 │   ├── disputes/  # Спори
 │   └── realtime/  # WebSocket /ws/v1
-└── workers/       # SearchTimeout, AutoConfirm, PaymentRetry
+└── workers/       # SearchTimeout, AutoConfirm, PaymentRetry, StaleExecutor
 migrations/        # SQL-міграції
 ```
 
 Ключові сценарії: замовлення проходить FSM `PENDING_PAYMENT → SEARCHING → ACCEPTED → IN_PROGRESS → PENDING_CONFIRMATION → COMPLETED` (або `CANCELLED` / `DISPUTED`); кошти блокуються, списуються та повертаються через Payment Saga.
 
-**Ще не реалізовано:** реальний платіжний адаптер (є заглушка, яка в `production` відмовляє), підтвердження телефону через API, `StaleExecutorWorker`, WebSocket-події `PING_LOCATION` / `NEW_NEARBY_ORDER` / `ORDER_TAKEN`, геосервіс, експорт персональних даних.
+**Ще не реалізовано:** реальний платіжний адаптер (є заглушка, яка в `production` відмовляє), підключення справжнього Telegram-бота (є HTTP-клієнт `sendMessage`, але бот і `setWebhook` не налаштовані), геосервіс, експорт персональних даних.
 
 ## Швидкий старт
 
@@ -74,11 +74,25 @@ npm run build && npm start
 
 ### Ролі для локальної перевірки
 
-Маршрутів для підтвердження телефону та призначення модератора ще немає, тому прапорці задаються в БД. Зробіть це перед входом або увійдіть повторно, бо ролі кешуються в сесії:
+**Виконавець** — підтвердіть телефон. У режимі `TELEGRAM_BOT_MODE=mock` бот не потрібен: ви самі надсилаєте оновлення у вебхук (якщо задано `TELEGRAM_WEBHOOK_SECRET`, додайте заголовок `X-Telegram-Bot-Api-Secret-Token`).
+
+```bash
+# 1. Токен (session_token – з POST /api/v1/auth/google)
+curl -X POST http://localhost:3000/api/v1/me/phone/telegram-link -H "Authorization: Bearer <session_token>"
+
+# 2. /start <token>
+curl -X POST http://localhost:3000/api/v1/webhooks/telegram -H "Content-Type: application/json" \
+  -d '{"message":{"chat":{"id":1,"type":"private"},"from":{"id":1},"text":"/start <token>"}}'
+
+# 3. Власний контакт: contact.user_id = from.id
+curl -X POST http://localhost:3000/api/v1/webhooks/telegram -H "Content-Type: application/json" \
+  -d '{"message":{"chat":{"id":1,"type":"private"},"from":{"id":1},"contact":{"phone_number":"+380671234567","user_id":1}}}'
+```
+
+**Модератор** — маршруту призначення немає, прапорець задається в БД перед входом (ролі кешуються в сесії):
 
 ```sql
-UPDATE users SET can_execute = TRUE  WHERE user_guid = '<guid>';  -- виконавець
-UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';  -- модератор
+UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 ```
 
 ## Основні змінні середовища
@@ -89,7 +103,7 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';  -- модер�
 | :--- | :--- | :--- |
 | `NODE_ENV`, `PORT` | Режим і порт сервера | `development`, `3000` |
 | `APP_URL` | Origin фронтенду для CORS (API в `production`, S3) | `http://localhost:3000` |
-| `WORKERS_ENABLED` | Запуск усіх фонових воркерів | `true` |
+| `WORKERS_ENABLED` | Запуск усіх фонових воркерів, зокрема `StaleExecutorWorker` | `true` |
 | `DATABASE_URL` | Підключення до PostgreSQL | локальний контейнер |
 | `REDIS_URL` | Підключення до Redis | `redis://localhost:6379` |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET` | Об'єктне сховище | LocalStack, `neighbor-reports` |
@@ -98,6 +112,10 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';  -- модер�
 | `PII_ENCRYPTION_KEY` | Ключ AES-256-GCM (64 hex-символи) | **замінити** |
 | `GOOGLE_SUB_HASH_PEPPER`, `PHONE_HASH_PEPPER` | Секрети для хешів пошуку | **замінити** |
 | `GOOGLE_CLIENT_ID` | OAuth-клієнт Google | **замінити** |
+| `TELEGRAM_BOT_MODE` | `mock` (без запитів до Telegram) або `webhook` | `mock` |
+| `TELEGRAM_BOT_USERNAME` | Ім'я бота для посилання | `neighbor_helper_bot` |
+| `TELEGRAM_BOT_TOKEN` | Токен Bot API; обов'язковий у `webhook` | порожньо |
+| `TELEGRAM_WEBHOOK_SECRET` | Секрет вебхука; обов'язковий у `webhook` та `production` | порожньо |
 | `PAYMENT_GATEWAY_URL`, `PAYMENT_GATEWAY_SECRET` | Обов'язкові, але заглушка їх не використовує | приклад |
 
 Значення секретів із шаблону придатні лише для локальної розробки.
@@ -130,12 +148,12 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';  -- модер�
 | [ADR_001](spec/adr/ADR_001_Architecture.md) | Модульний моноліт |
 | [ADR_002](spec/adr/ADR_002_Frontend.md) | PWA (React) замість нативних застосунків |
 | [ADR_003](spec/adr/ADR_003_DB.md) | PostgreSQL |
-| [ADR_004](spec/adr/ADR_004_Cache.md) | Redis: сесії, геопозиції, черга |
+| [ADR_004](spec/adr/ADR_004_Cache.md) | Redis: сесії, геопозиції, тимчасові ключі, черга |
 | [ADR_005](spec/adr/ADR_005_Storage.md) | Фото в S3 та захист доказів |
 | [ADR_006](spec/adr/ADR_006_Payments.md) | FSM, Payment Saga, повтори |
 | [ADR_007](spec/adr/ADR_007_Privacy.md) | Ізоляція PII та GDPR |
 | [ADR_008](spec/adr/ADR_008_Auth.md) | Google OAuth та сесії |
-| [ADR_009](spec/adr/ADR_009_Phone_Uniqueness.md) | Унікальність номера телефону |
+| [ADR_009](spec/adr/ADR_009_Phone_Uniqueness.md) | Telegram-верифікація та унікальність номера |
 | [ADR_010](spec/adr/ADR_010_Idempotency.md) | `Idempotency-Key` |
 | [ADR_011](spec/adr/ADR_011_Realtime_WebSocket.md) | WebSocket `/ws/v1` |
 | [ADR_012](spec/adr/ADR_012_API_Protocol.md) | REST + JSON |

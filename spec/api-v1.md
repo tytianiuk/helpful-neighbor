@@ -32,6 +32,7 @@
 | `409` | `PHONE_ALREADY_USED` | Номер телефону вже підтверджено іншим акаунтом |
 | `409` | `ACTIVE_DISPUTE_EXISTS` | Видалення акаунта, поки користувач є учасником відкритого спору |
 | `422` | `EXECUTOR_NOT_VERIFIED` | Спроба вийти на лінію без підтвердженого номера телефону |
+| `429` | `RATE_LIMITED` | Перевищено ліміт запитів; `details.retry_after` – секунди до повтору |
 
 ---
 
@@ -80,8 +81,8 @@
   ```
 
 #### `PATCH /api/v1/me/profile`
-Оновлює персональні дані (шифруються AES-256 перед записом у `pii_profiles`). Зміна `phone` скидає `phone_verified` та `can_execute`. Після верифікації телефону встановлює `can_execute = true`.
-Якщо новий номер уже підтверджено іншим акаунтом (порівняння за `phone_hash`), повертає `409 PHONE_ALREADY_USED`. Той самий код повертає й крок верифікації, якщо номер було підтверджено іншим акаунтом між вводом і верифікацією.
+Оновлює персональні дані (шифруються AES-256 перед записом у `pii_profiles`). Зміна `phone` скидає `phone_verified` та `can_execute`. Підтвердити номер можна лише через Telegram-бот (див. нижче); після цього `can_execute = true`.
+Якщо новий номер уже підтверджено іншим акаунтом (порівняння за `phone_hash`), повертає `409 PHONE_ALREADY_USED`. Якщо конфлікт виявляється вже на кроці верифікації, вебхук Telegram відповідає `200` (у mock-режимі `result: "PHONE_ALREADY_USED"`), а користувач отримує повідомлення в боті.
 * **Запит:**
   ```json
   {
@@ -91,6 +92,59 @@
   }
   ```
 * **Відповідь:** `200 OK` (оновлений об'єкт профілю).
+
+#### `POST /api/v1/me/phone/telegram-link`
+Видає одноразове посилання на Telegram-бот для підтвердження номера (ADR_009). Тіла запиту та `Idempotency-Key` немає. Ліміт – `5` запитів за `10 хв` на користувача, далі `429 RATE_LIMITED`.
+* **Відповідь (`200 OK`):**
+  ```json
+  {
+    "bot_url": "https://t.me/neighbor_helper_bot?start=Qm9nU2VjcmV0VG9rZW4xMjM0NTY3ODkwYWJj",
+    "token": "Qm9nU2VjcmV0VG9rZW4xMjM0NTY3ODkwYWJj",
+    "expires_in": 300
+  }
+  ```
+
+#### `POST /api/v1/webhooks/telegram`
+Приймає оновлення Telegram Bot API. Автентифікації сесією немає. Якщо задано `TELEGRAM_WEBHOOK_SECRET`, заголовок `X-Telegram-Bot-Api-Secret-Token` має збігатися, інакше `401 UNAUTHORIZED`. Секрет обов'язковий при `TELEGRAM_BOT_MODE=webhook` та `NODE_ENV=production`.
+
+* **Крок 1 – `/start <token>`** (токен одноразовий; бот відповідає клавіатурою з `request_contact: true`):
+  ```json
+  {
+    "update_id": 1,
+    "message": {
+      "message_id": 1,
+      "chat": { "id": 123456789, "type": "private" },
+      "from": { "id": 123456789 },
+      "text": "/start Qm9nU2VjcmV0VG9rZW4xMjM0NTY3ODkwYWJj"
+    }
+  }
+  ```
+* **Крок 2 – контакт** (приймається лише при `contact.user_id === from.id`; протягом 5 хв після кроку 1):
+  ```json
+  {
+    "update_id": 2,
+    "message": {
+      "message_id": 2,
+      "chat": { "id": 123456789, "type": "private" },
+      "from": { "id": 123456789 },
+      "contact": { "phone_number": "380671234567", "user_id": 123456789 }
+    }
+  }
+  ```
+* **Відповідь:** `200 OK` `{ "ok": true }`, зокрема для відхилених і непідтримуваних оновлень (щоб Telegram їх не повторював). Тимчасовий збій сховища – `500`, оновлення можна надіслати повторно.
+* **Режим `TELEGRAM_BOT_MODE=mock`:** запити до `api.telegram.org` не виконуються, а відповідь містить поле `result`, тож повний цикл перевіряється без бота: `{ "ok": true, "result": "VERIFIED" }`.
+
+| `result` | Значення |
+| :--- | :--- |
+| `CONTACT_REQUESTED` | Токен прийнято, бот просить контакт |
+| `VERIFIED` | Номер підтверджено, `can_execute = true` |
+| `INVALID_TOKEN` | Токен невідомий, прострочений або вже використаний |
+| `FOREIGN_CONTACT` | Надіслано чужий контакт (`user_id` не збігається або відсутній) |
+| `NO_PENDING_VERIFICATION` | Контакт без чинного кроку `/start` |
+| `INVALID_PHONE` | Номер не приводиться до E.164 |
+| `PHONE_ALREADY_USED` | Номер уже підтверджено іншим акаунтом; БД без змін |
+| `ACCOUNT_UNAVAILABLE` | Акаунт видалено |
+| `IGNORED` | Оновлення не обробляється (не приватний чат, інший тип чи текст) |
 
 #### `DELETE /api/v1/me`
 Видаляє рядок із `pii_profiles`, затирає `order_pii` для всіх замовлень користувача, замінює `disputes.reason` на `[REDACTED]` (спори, де користувач замовник або виконавець) та позначає `users.is_anonymized = true`. Із Redis видаляються геопозиція (`geo:executors`, `executor:online:{user_guid}`) та поточна сесія.
@@ -114,7 +168,7 @@
 * **Відповідь (`200 OK`):** `{ "status": "ONLINE", "ttl_seconds": 30 }`
 
 #### `POST /api/v1/executor/location`
-HTTP-фолбек для оновлення GPS-координат (основний канал — WebSocket `PING_LOCATION`). Виконує `GEOADD geo:executors` та оновлює TTL ключа `executor:online:{user_guid}` на `30 сек`.
+HTTP-фолбек для оновлення GPS-координат (основний канал — WebSocket `PING_LOCATION`). Виконує `GEOADD geo:executors` та оновлює TTL ключа `executor:online:{user_guid}` на `30 сек`. На відміну від `PING_LOCATION`, повертає на лінію й того, чий TTL уже сплив.
 * **Запит:** `{ "lat": 50.4505, "lng": 30.5240 }`
 * **Відповідь:** `204 No Content`
 
@@ -324,10 +378,14 @@ HTTP-фолбек для оновлення GPS-координат (основн
 | :--- | :--- | :--- |
 | `PING_LOCATION` | Передача поточних GPS-координат виконавця кожні 10 сек (оновлює `geo:executors` та TTL 30 сек) | `{ "lat": 50.4501, "lng": 30.5234 }` |
 
+* Діє лише для виконавця з `can_execute`, який уже онлайн (`PUT /executor/status`). Межі: `lat` ±85.05112878, `lng` ±180, лише числа, без зайвих полів.
+* Відповіді немає. Некоректні, невідомі та відхилені повідомлення ігноруються; якщо сесія вже недійсна, з'єднання закривається (`1008`). Максимальний розмір повідомлення — 4 КіБ.
+
 ### 3.2. Події від сервера до клієнта (`Server → Client`)
 
 | Тип події (`type`) | Отримувач | Призначення | Приклад `payload` |
 | :--- | :--- | :--- | :--- |
+| `PHONE_VERIFIED` | Користувач, який підтвердив номер | Телефон підтверджено через Telegram-бот | `{ "phone": "+380*******67", "phone_verified": true, "can_execute": true }` |
 | `NEW_NEARBY_ORDER` | Виконавці в радіусі 2 км | Нове доручення у статусі `SEARCHING` з'явилося поблизу | `{ "order_id": "...", "category": "PET_WALKING", "reward_amount": 20000, "distance_meters": 320 }` |
 | `ORDER_TAKEN` | Виконавці в радіусі 2 км | Прибрати доручення зі стрічки пошуку (його прийняв інший сусід) | `{ "order_id": "a1b2c3d4-..." }` |
 | `ORDER_STATUS_CHANGED` | Замовник та Виконавець замовлення | Миттєве оновлення екрана при будь-якому переході FSM, зокрема відкритті та вирішенні спору | `{ "order_id": "a1b2c3d4-...", "status": "PENDING_CONFIRMATION", "updated_at": "2026-12-02T01:20:00Z" }` |

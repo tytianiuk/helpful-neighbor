@@ -31,6 +31,7 @@ flowchart TB
         oauth["<b>OAuth</b><br/><small>Вхід через Google</small>"]
         payment["<b>Платіжний шлюз</b><br/><small>Холд і виплата коштів</small>"]
         geocoder["<b>Геосервіс</b><br/><small>Карти та пошук адрес</small>"]
+        telegram["<b>Telegram</b><br/><small>Підтвердження телефону</small>"]
     end
 
     customer --->|"Створює доручення"| system
@@ -40,6 +41,7 @@ flowchart TB
     system --->|"Авторизація"| oauth
     system --->|"Оплати та повернення"| payment
     system --->|"Адреси та маршрути"| geocoder
+    system <--->|"Bot API: контакт"| telegram
 
     style Users fill:none,stroke:#666666,stroke-dasharray: 5 5
     style Core fill:none,stroke:#666666,stroke-dasharray: 5 5
@@ -52,6 +54,7 @@ flowchart TB
     style oauth fill:#4b5563,stroke:#9ca3af,color:#ffffff
     style payment fill:#4b5563,stroke:#9ca3af,color:#ffffff
     style geocoder fill:#4b5563,stroke:#9ca3af,color:#ffffff
+    style telegram fill:#4b5563,stroke:#9ca3af,color:#ffffff
 ```
 
 ## C2: Containers
@@ -76,21 +79,25 @@ flowchart TB
         subgraph Monolith ["Backend Monolith (один процес Node.js)"]
             direction LR
             api["<b>REST API</b><br/><small>/api/v1: FSM, Saga, спори</small>"]
-            ws["<b>WebSocket</b><br/><small>/ws/v1: статуси замовлень</small>"]
-            workers["<b>Фонові воркери</b><br/><small>Тайм-аути, повтори платежів</small>"]
+            ws["<b>WebSocket</b><br/><small>/ws/v1: статуси та геоподії</small>"]
+            workers["<b>Фонові воркери</b><br/><small>Тайм-аути, повтори платежів, присутність</small>"]
         end
 
         subgraph Storage ["Сховища даних"]
             direction LR
             s3[("<b>S3 Storage</b><br/><small>reports/ (TTL 14 днів), disputes/</small>")]
-            redis[("<b>Redis</b><br/><small>Сесії, GEO виконавців, черга виплат</small>")]
+            redis[("<b>Redis</b><br/><small>Сесії, GEO виконавців, токени Telegram, черга виплат</small>")]
             postgres[("<b>PostgreSQL</b><br/><small>ACID замовлення, PII GUID, пошук 2 км</small>")]
         end
     end
 
     oauth["<b>OAuth</b><br/><small>Google ID Token</small>"]
     payment["<b>Платіжний шлюз</b><br/><small>Зараз локальна заглушка</small>"]
+    telegram["<b>Telegram Bot API</b><br/><small>Зараз mock-клієнт</small>"]
 
+    telegram -->|"Вебхук /webhooks/telegram"| api
+    api -->|"sendMessage"| telegram
+    pwa -.->|"Посилання на бот"| telegram
     pwa <-->|"REST /api/v1"| api
     pwa <-->|"WSS /ws/v1"| ws
     pwa -.->|"Фото (Presigned URL)"| s3
@@ -99,9 +106,9 @@ flowchart TB
     api -->|"Presigned URL, HeadObject, CopyObject"| s3
     api <-->|"Сесії, GEOADD, LPUSH"| redis
     api <-->|"SQL / ACID, геопошук"| postgres
-    ws -->|"Перевірка сесії"| redis
+    ws -->|"Перевірка сесії, PING_LOCATION"| redis
     ws -->|"Перевірка акаунта"| postgres
-    workers <-->|"BRPOP queue:payment_retries"| redis
+    workers <-->|"BRPOP, очищення geo:executors"| redis
     workers <-->|"SQL / ACID"| postgres
     api -->|"Перевірка токена"| oauth
     api -->|"HOLD, CAPTURE, PAYOUT, REFUND"| payment
@@ -120,6 +127,7 @@ flowchart TB
     style postgres fill:#1e3a5f,stroke:#38bdf8,color:#ffffff
     style oauth fill:#4b5563,stroke:#9ca3af,color:#ffffff
     style payment fill:#4b5563,stroke:#9ca3af,color:#ffffff
+    style telegram fill:#4b5563,stroke:#9ca3af,color:#ffffff
 ```
 
 > Геосервіс із C1 бекенд поки не викликає: координати надсилає клієнт.
@@ -145,7 +153,7 @@ flowchart TB
         subgraph Modules ["Модулі Fastify"]
             direction LR
             auth["<b>Auth</b><br/><small>Google OAuth, сесії</small>"]
-            users["<b>Users / PII</b><br/><small>Профіль, GDPR-видалення</small>"]
+            users["<b>Users / PII</b><br/><small>Профіль, Telegram-вебхук, GDPR-видалення</small>"]
             executor["<b>Executor</b><br/><small>Присутність (код у modules/orders)</small>"]
             orders["<b>Orders / FSM</b><br/><small>Переходи, фото, ідемпотентність</small>"]
             disputes["<b>Disputes</b><br/><small>Маршрути та читання спорів</small>"]
@@ -159,6 +167,7 @@ flowchart TB
             searchWorker["<b>SearchTimeoutWorker</b><br/><small>Кожні 15 с</small>"]
             confirmWorker["<b>AutoConfirmWorker</b><br/><small>Кожні 30 с</small>"]
             retryWorker["<b>PaymentRetryWorker</b><br/><small>9 повторів, ~23 год</small>"]
+            staleWorker["<b>StaleExecutorWorker</b><br/><small>Кожні 10 с</small>"]
         end
     end
 
@@ -178,11 +187,15 @@ flowchart TB
     searchWorker -->|"expireSearch"| orders
     confirmWorker -->|"autoConfirm"| orders
     retryWorker -->|"retry"| saga
+    staleWorker -->|"removeStale"| executor
+    users -->|"PHONE_VERIFIED"| hub
+    hub -->|"PING_LOCATION"| executor
+    hub -->|"Отримувачі в 2 км"| executor
 
     auth -->|"users, pii_profiles"| postgres
     auth -->|"session:{token_hash}"| redis
     users -->|"PII (AES-256-GCM)"| postgres
-    users -->|"Сесія, видалення geo"| redis
+    users -->|"Сесія, tg_*, видалення geo"| redis
     executor -->|"can_execute"| postgres
     executor -->|"geo:executors, online TTL"| redis
     orders -->|"orders, order_pii, audit_logs, idempotency_keys"| postgres
@@ -212,9 +225,10 @@ flowchart TB
     style searchWorker fill:#1168bd,stroke:#60a5fa,color:#ffffff
     style confirmWorker fill:#1168bd,stroke:#60a5fa,color:#ffffff
     style retryWorker fill:#1168bd,stroke:#60a5fa,color:#ffffff
+    style staleWorker fill:#1168bd,stroke:#60a5fa,color:#ffffff
     style postgres fill:#1e3a5f,stroke:#38bdf8,color:#ffffff
     style redis fill:#1e3a5f,stroke:#38bdf8,color:#ffffff
     style s3 fill:#1e3a5f,stroke:#38bdf8,color:#ffffff
 ```
 
-> Зовнішні виклики (Google, платіжний шлюз) показані на C2. Рішення, що стоять за діаграмами, описані в [`adr/`](adr/).
+> Зовнішні виклики (Google, Telegram, платіжний шлюз) показані на C2. Рішення, що стоять за діаграмами, описані в [`adr/`](adr/).

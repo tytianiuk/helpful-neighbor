@@ -12,6 +12,7 @@ export type ErrorCode =
   | 'ORDER_ALREADY_TAKEN'
   | 'PHONE_ALREADY_USED'
   | 'ACTIVE_DISPUTE_EXISTS'
+  | 'RATE_LIMITED'
   | 'INTERNAL_ERROR';
 
 const STATUS_BY_CODE: Record<ErrorCode, number> = {
@@ -25,6 +26,7 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   PHONE_ALREADY_USED: 409,
   ACTIVE_DISPUTE_EXISTS: 409,
   EXECUTOR_NOT_VERIFIED: 422,
+  RATE_LIMITED: 429,
   INTERNAL_ERROR: 500,
 };
 

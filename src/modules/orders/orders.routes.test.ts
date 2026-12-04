@@ -21,6 +21,8 @@ const { orders, presence, findSession } = vi.hoisted(() => ({
 vi.mock('./orders.service.js', () => ({ ordersService: orders }));
 vi.mock('./presence.service.js', () => ({ presenceService: presence }));
 vi.mock('../auth/session.repository.js', () => ({ sessionRepository: { find: findSession } }));
+// requireRole звіряється з БД, коли в сесії can_execute = false
+vi.mock('../users/users.repository.js', () => ({ usersRepository: { findUserById: vi.fn() } }));
 
 import { registerErrorHandler } from '../../shared/errors/app-error.js';
 import { registerAuthContext } from '../auth/auth.middleware.js';

@@ -296,31 +296,43 @@ describe('UsersService', () => {
   });
 
   describe('markPhoneVerified', () => {
-    it('встановлює phone_verified = TRUE та can_execute = TRUE в одній транзакції', async () => {
+    const NEW_PHONE = '+380501112233';
+
+    beforeEach(() => {
+      repo.findUserById.mockResolvedValue(userRow());
       repo.findPiiProfile.mockResolvedValue(profileRow({ phone_verified: false }));
+    });
 
-      await service.markPhoneVerified(USER_GUID);
+    it('шифрує номер, пише phone_hash, phone_verified та can_execute в одній транзакції', async () => {
+      await service.markPhoneVerified(USER_GUID, NEW_PHONE);
 
-      expect(repo.updatePiiProfile).toHaveBeenCalledWith(
-        USER_GUID,
-        { phoneVerified: true, phoneHash: hashPhone(PHONE) },
-        fakeClient,
-      );
+      const [guid, patch, client] = repo.updatePiiProfile.mock.calls[0]!;
+      expect(guid).toBe(USER_GUID);
+      expect(client).toBe(fakeClient);
+      expect(patch).toMatchObject({ phoneHash: hashPhone(NEW_PHONE), phoneVerified: true });
+      expect(patch.phoneEnc.toString('utf8')).not.toContain(NEW_PHONE);
+      expect(decryptFromBuffer(patch.phoneEnc)).toBe(NEW_PHONE);
       expect(repo.setCanExecute).toHaveBeenCalledWith(USER_GUID, true, fakeClient);
     });
 
-    it('без номера телефону → VALIDATION_ERROR', async () => {
-      repo.findPiiProfile.mockResolvedValue(profileRow({ phone_enc: null, phone_hash: null }));
+    it('анонімізований акаунт → UNAUTHORIZED без змін', async () => {
+      repo.findUserById.mockResolvedValue(userRow({ is_anonymized: true }));
 
-      await expect(service.markPhoneVerified(USER_GUID)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+      await expect(service.markPhoneVerified(USER_GUID, NEW_PHONE)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      expect(repo.updatePiiProfile).not.toHaveBeenCalled();
+    });
+
+    it('без профілю → NOT_FOUND', async () => {
+      repo.findPiiProfile.mockResolvedValue(null);
+
+      await expect(service.markPhoneVerified(USER_GUID, NEW_PHONE)).rejects.toMatchObject({ code: 'NOT_FOUND' });
       expect(repo.setCanExecute).not.toHaveBeenCalled();
     });
 
     it('конфлікт унікального індексу (23505) → 409 PHONE_ALREADY_USED', async () => {
-      repo.findPiiProfile.mockResolvedValue(profileRow({ phone_verified: false }));
       repo.updatePiiProfile.mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505' }));
 
-      await expect(service.markPhoneVerified(USER_GUID)).rejects.toMatchObject({
+      await expect(service.markPhoneVerified(USER_GUID, NEW_PHONE)).rejects.toMatchObject({
         code: 'PHONE_ALREADY_USED',
         statusCode: 409,
       });
@@ -328,22 +340,9 @@ describe('UsersService', () => {
     });
 
     it('інші помилки БД не маскуються під PHONE_ALREADY_USED', async () => {
-      repo.findPiiProfile.mockResolvedValue(profileRow({ phone_verified: false }));
       repo.updatePiiProfile.mockRejectedValue(new Error('connection lost'));
 
-      await expect(service.markPhoneVerified(USER_GUID)).rejects.toThrow('connection lost');
-    });
-
-    it('старий рядок без phone_hash: хеш обчислюється з розшифрованого номера', async () => {
-      repo.findPiiProfile.mockResolvedValue(profileRow({ phone_hash: null, phone_verified: false }));
-
-      await service.markPhoneVerified(USER_GUID);
-
-      expect(repo.updatePiiProfile).toHaveBeenCalledWith(
-        USER_GUID,
-        { phoneVerified: true, phoneHash: hashPhone(PHONE) },
-        fakeClient,
-      );
+      await expect(service.markPhoneVerified(USER_GUID, NEW_PHONE)).rejects.toThrow('connection lost');
     });
   });
 

@@ -44,7 +44,7 @@ export function setupIntegration(): void {
       }
     }
     for (const user of users) {
-      await redis.del(sessionKey(user.tokenHash), `executor:online:${user.guid}`);
+      await redis.del(sessionKey(user.tokenHash), `executor:online:${user.guid}`, `ratelimit:tg_link:${user.guid}`);
       await redis.zrem('geo:executors', user.guid);
     }
     await app.close();

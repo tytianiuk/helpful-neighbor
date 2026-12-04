@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-const envSchema = z.object({
+export const envSchema = z.object({
   // Застосунок
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -57,6 +57,30 @@ const envSchema = z.object({
   // Платіжний шлюз
   PAYMENT_GATEWAY_URL: z.string().url(),
   PAYMENT_GATEWAY_SECRET: z.string().min(1),
+
+  // Telegram-бот підтвердження телефону (ADR_009); порожній рядок = не задано
+  TELEGRAM_BOT_MODE: z.enum(['mock', 'webhook']).default('mock'),
+  TELEGRAM_BOT_USERNAME: z
+    .string()
+    .regex(/^[A-Za-z0-9_]{5,32}$/, "TELEGRAM_BOT_USERNAME — ім'я бота без @")
+    .default('neighbor_helper_bot'),
+  TELEGRAM_BOT_TOKEN: z.string().default(''),
+  TELEGRAM_WEBHOOK_SECRET: z
+    .string()
+    .regex(/^([A-Za-z0-9_-]{16,256})?$/, 'TELEGRAM_WEBHOOK_SECRET: 16–256 символів A-Z, a-z, 0-9, _ або -')
+    .default(''),
+}).superRefine((config, ctx) => {
+  const requireValue = (path: 'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_WEBHOOK_SECRET', message: string) => {
+    if (!config[path]) ctx.addIssue({ code: 'custom', path: [path], message });
+  };
+  if (config.TELEGRAM_BOT_MODE === 'webhook') {
+    requireValue('TELEGRAM_BOT_TOKEN', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
+    requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
+  }
+  // Без секрету будь-хто міг би надіслати вигаданий contact і підтвердити чужий номер
+  if (config.NODE_ENV === 'production') {
+    requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при NODE_ENV=production");
+  }
 });
 
 export type Env = z.infer<typeof envSchema>;

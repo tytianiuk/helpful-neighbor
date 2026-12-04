@@ -9,6 +9,7 @@ import { executorRoutes } from './modules/orders/executor.routes.js';
 import { ordersRoutes } from './modules/orders/orders.routes.js';
 import { realtimeRoutes } from './modules/realtime/realtime.routes.js';
 import { redactUrlToken } from './modules/realtime/redact-url.js';
+import { telegramRoutes } from './modules/users/telegram.routes.js';
 import { usersRoutes } from './modules/users/users.routes.js';
 import { checkPostgres } from './shared/database/pool.js';
 import { registerErrorHandler } from './shared/errors/app-error.js';
@@ -63,7 +64,8 @@ export async function buildApp(): Promise<FastifyInstance> {
     allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   });
 
-  await app.register(websocket);
+  // Вхідні повідомлення /ws/v1 — лише короткі пінги координат
+  await app.register(websocket, { options: { maxPayload: 4 * 1024 } });
 
   registerAuthContext(app);
 
@@ -89,6 +91,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(authRoutes, { prefix: '/api/v1' });
   await app.register(usersRoutes, { prefix: '/api/v1' });
+  await app.register(telegramRoutes, { prefix: '/api/v1' });
   await app.register(executorRoutes, { prefix: '/api/v1' });
   await app.register(ordersRoutes, { prefix: '/api/v1' });
   await app.register(disputesRoutes, { prefix: '/api/v1' });

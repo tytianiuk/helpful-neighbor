@@ -24,6 +24,12 @@ export class PresenceService {
     await this.presence.setOnline(userGuid, lat, lng);
   }
 
+  /** PING_LOCATION: на відміну від POST /executor/location, офлайн-виконавця на лінію не повертає. */
+  async pingLocation(userGuid: string, lat: number, lng: number): Promise<boolean> {
+    await this.requireVerifiedExecutor(userGuid);
+    return this.presence.refreshIfOnline(userGuid, lat, lng);
+  }
+
   private async requireVerifiedExecutor(userGuid: string): Promise<void> {
     const user = await this.users.findUserById(userGuid);
     if (!user || user.is_anonymized) {

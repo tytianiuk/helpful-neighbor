@@ -224,7 +224,11 @@ export class OrdersService {
       changed = updated;
       return body;
     });
-    if (changed) this.events.statusChanged(changed);
+    if (changed) {
+      this.events.statusChanged(changed);
+      // Без await: розсилка поблизу не затримує відповідь API
+      if (changed.status === 'SEARCHING') void this.events.newNearbyOrder(changed);
+    }
 
     if (!dto) {
       return this.replayCreate(scope, (await this.idempotency.find(scope.userGuid, scope.key))!);
@@ -241,6 +245,7 @@ export class OrdersService {
     await this.requireVerifiedExecutor(userGuid);
     const scope = this.scope(userGuid, key, 'ACCEPT_ORDER', [orderId]);
 
+    let taken: OrderRow | undefined; // при повторі з тим самим ключем лишається порожнім
     const body = await this.idempotent(scope, orderId, async (client, changed) => {
       assertTransition('SEARCHING', 'ACCEPTED');
       const order = await this.orders.accept(orderId, userGuid, client);
@@ -249,8 +254,10 @@ export class OrdersService {
       }
       await this.audit(client, orderId, userGuid, 'SEARCHING', 'ACCEPTED');
       changed(order);
+      taken = order;
       return toOrderDto(order); // без private_details: відповідь зберігається в БД
     });
+    if (taken) void this.events.orderTaken(taken);
 
     // PII читаються заново (і при повторі) з перевіркою поточного стану та виконавця.
     const current = await this.orders.findById(orderId);

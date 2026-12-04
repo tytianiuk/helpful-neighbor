@@ -130,21 +130,25 @@ export class UsersService {
   }
 
   /**
-   * Підтвердження телефону: phone_verified = TRUE, can_execute = TRUE.
-   * Остаточну унікальність гарантує часткове UNIQUE-правило в БД: при конфлікті (23505)
-   * повертається PHONE_ALREADY_USED. Якщо phone_hash ще не заповнений (старі рядки),
-   * він обчислюється з розшифрованого номера.
-   * УВАГА: канал верифікації (SMS/інше) у spec відсутній, тому метод не підключений до жодного роута.
+   * Підтвердження телефону (Telegram-бот, ADR_009): номер у форматі E.164 замінює збережений,
+   * phone_verified = TRUE, can_execute = TRUE. Унікальність гарантує часткове UNIQUE-правило в БД:
+   * при конфлікті (23505) транзакція відкочується з PHONE_ALREADY_USED.
    */
-  async markPhoneVerified(userGuid: string): Promise<void> {
+  async markPhoneVerified(userGuid: string, phone: string): Promise<void> {
     try {
       await withTransaction(async (client) => {
-        const profile = await this.users.findPiiProfile(userGuid, client, true);
-        if (!profile?.phone_enc) {
-          throw new AppError('VALIDATION_ERROR', 'Спочатку вкажіть номер телефону');
+        const user = await this.users.findUserById(userGuid, client, true);
+        if (!user || user.is_anonymized) {
+          throw new AppError('UNAUTHORIZED', 'Сесія недійсна');
         }
-        const phoneHash = profile.phone_hash ?? hashPhone(decryptFromBuffer(profile.phone_enc));
-        await this.users.updatePiiProfile(userGuid, { phoneVerified: true, phoneHash }, client);
+        if (!(await this.users.findPiiProfile(userGuid, client, true))) {
+          throw new AppError('NOT_FOUND', 'Профіль не знайдено');
+        }
+        await this.users.updatePiiProfile(
+          userGuid,
+          { phoneEnc: encryptToBuffer(phone), phoneHash: hashPhone(phone), phoneVerified: true },
+          client,
+        );
         await this.users.setCanExecute(userGuid, true, client);
       });
     } catch (err) {

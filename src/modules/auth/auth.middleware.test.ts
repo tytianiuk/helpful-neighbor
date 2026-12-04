@@ -1,11 +1,16 @@
 import type { FastifyRequest } from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { findMock } = vi.hoisted(() => ({ findMock: vi.fn() }));
+const { findMock, updateCanExecuteMock, findUserMock } = vi.hoisted(() => ({
+  findMock: vi.fn(),
+  updateCanExecuteMock: vi.fn(),
+  findUserMock: vi.fn(),
+}));
 
 vi.mock('./session.repository.js', () => ({
-  sessionRepository: { find: findMock },
+  sessionRepository: { find: findMock, updateCanExecute: updateCanExecuteMock },
 }));
+vi.mock('../users/users.repository.js', () => ({ usersRepository: { findUserById: findUserMock } }));
 
 import { hashSessionToken } from '../../shared/crypto/pii.js';
 import { authenticate, requireRole, type AuthContext } from './auth.middleware.js';
@@ -107,6 +112,23 @@ describe('requireRole', () => {
       code: 'EXECUTOR_NOT_VERIFIED',
       statusCode: 422,
     });
+  });
+
+  it('телефон підтверджено після входу: can_execute береться з БД і оновлює сесію', async () => {
+    findUserMock.mockResolvedValueOnce({ can_execute: true, is_anonymized: false });
+    const auth: AuthContext = { ...base, role: 'CUSTOMER', canExecute: false, isModerator: false };
+
+    await expect(requireRole('EXECUTOR')(reqWithAuth(auth))).resolves.toBeUndefined();
+
+    expect(updateCanExecuteMock).toHaveBeenCalledWith('h', true);
+    expect(auth).toMatchObject({ canExecute: true, role: 'EXECUTOR' });
+  });
+
+  it('анонімізований акаунт не отримує роль виконавця з БД', async () => {
+    findUserMock.mockResolvedValueOnce({ can_execute: true, is_anonymized: true });
+    const auth = { ...base, role: 'CUSTOMER', canExecute: false, isModerator: false } as const;
+
+    await expect(requireRole('EXECUTOR')(reqWithAuth(auth))).rejects.toMatchObject({ code: 'EXECUTOR_NOT_VERIFIED' });
   });
 
   it('EXECUTOR з can_execute → пропускає', async () => {

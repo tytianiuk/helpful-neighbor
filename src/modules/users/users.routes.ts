@@ -1,9 +1,9 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { authenticate } from '../auth/auth.middleware.js';
+import { phoneVerificationService } from './phone-verification.service.js';
+import { PHONE_E164_RE } from './phone.js';
 import { usersService } from './users.service.js';
-
-const PHONE_E164_RE = /^\+[1-9]\d{7,14}$/;
 
 const updateProfileSchema = z
   .object({
@@ -35,6 +35,11 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
     const input = updateProfileSchema.parse(request.body);
     const profile = await usersService.updateProfile(request.auth.userGuid, request.auth.tokenHash, input);
     return reply.status(200).send(profile);
+  });
+
+  // POST /api/v1/me/phone/telegram-link
+  app.post('/me/phone/telegram-link', async (request) => {
+    return phoneVerificationService.createLink(request.auth.userGuid);
   });
 
   // DELETE /api/v1/me  (GDPR-видалення)

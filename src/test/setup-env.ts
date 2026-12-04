@@ -25,3 +25,9 @@ process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
 
 process.env.PAYMENT_GATEWAY_URL = 'https://api.sandbox-payments.example.com';
 process.env.PAYMENT_GATEWAY_SECRET = 'test_secret';
+
+// Задаються явно, щоб значення з локального .env не потрапили в тести
+process.env.TELEGRAM_BOT_MODE = 'mock';
+process.env.TELEGRAM_BOT_USERNAME = 'neighbor_helper_bot';
+process.env.TELEGRAM_BOT_TOKEN = '';
+process.env.TELEGRAM_WEBHOOK_SECRET = '';

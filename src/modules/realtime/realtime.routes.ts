@@ -3,6 +3,7 @@ import { AppError } from '../../shared/errors/app-error.js';
 import { resolveSession } from '../auth/auth.middleware.js';
 import { usersRepository } from '../users/users.repository.js';
 import { connectionHub } from './connection-hub.js';
+import { handleClientMessage } from './location-ping.js';
 
 /** Виконується до upgrade: без чинної сесії handshake відхиляється з 401. */
 async function authenticateSocket(request: FastifyRequest): Promise<void> {
@@ -23,6 +24,16 @@ export const realtimeRoutes: FastifyPluginAsync = async (app) => {
     const { userGuid, tokenHash } = request.auth;
     connectionHub.add(userGuid, tokenHash, socket);
     socket.on('close', () => connectionHub.remove(userGuid, socket));
+    let busy = false; // поки пінг обробляється, наступні відкидаються: черга не накопичується
+    socket.on('message', (data: unknown) => {
+      if (busy) return;
+      busy = true;
+      void handleClientMessage(String(data), request.auth)
+        .catch((err: unknown) => request.log.error({ err }, 'WebSocket: не вдалося обробити повідомлення'))
+        .finally(() => {
+          busy = false;
+        });
+    });
     socket.on('error', (err: Error) => request.log.warn({ err }, "WebSocket: помилка з'єднання"));
   });
 };

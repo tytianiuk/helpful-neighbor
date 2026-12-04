@@ -257,9 +257,12 @@ CREATE TABLE idempotency_keys (
 
 | Ключ | Тип | Призначення | TTL |
 | :--- | :--- | :--- | :--- |
-| `geo:executors` | `GEO` | Координати (`lng`, `lat`) онлайн-виконавців із `PUT /executor/status` та `POST /executor/location` для майбутнього push-матчингу. Стрічка доручень у радіусі 2 км читається не звідси, а SQL-запитом у PostgreSQL | Без TTL; запис прибирають `OFFLINE` та `DELETE /me` |
-| `executor:online:{user_guid}` | `STRING` | Маркер активності виконавця; після зникнення ключа `StaleExecutorWorker` (ще не реалізований) має видаляти `user_guid` із `geo:executors` | `30 сек` |
+| `geo:executors` | `GEO` | Координати (`lng`, `lat`) онлайн-виконавців із `PUT /executor/status`, `POST /executor/location` та `PING_LOCATION`; за ними обираються отримувачі `NEW_NEARBY_ORDER` / `ORDER_TAKEN`. Стрічка доручень у радіусі 2 км читається не звідси, а SQL-запитом у PostgreSQL | Без TTL; запис прибирають `OFFLINE`, `DELETE /me` та `StaleExecutorWorker` |
+| `executor:online:{user_guid}` | `STRING` | Маркер активності виконавця; після зникнення ключа `StaleExecutorWorker` видаляє `user_guid` із `geo:executors` | `30 сек` |
 | `session:{token_hash}` | `HASH` | Дані сесії (`user_guid`, `can_execute`, `is_moderator`) | `7 днів` |
+| `tg_verify:{token}` | `STRING` | Одноразовий токен підтвердження телефону → `user_guid`; видаляється при `/start` (`GETDEL`) | `5 хв` |
+| `tg_chat:{chat_id}` | `STRING` | Чат Telegram, від якого очікується контакт → `user_guid`; видаляється після успіху чи остаточної відмови | `5 хв` |
+| `ratelimit:tg_link:{user_guid}` | `STRING` | Лічильник виданих посилань (не більше 5 у вікні) | `10 хв` |
 | `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху або вичерпання 9 повторів (~23 год)) |
 
 ### S3 / LocalStack (Об'єктне сховище)
