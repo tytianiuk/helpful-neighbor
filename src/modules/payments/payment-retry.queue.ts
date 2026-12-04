@@ -3,9 +3,25 @@ import { redis } from '../../shared/redis/client.js';
 
 export const PAYMENT_RETRY_QUEUE = 'queue:payment_retries';
 
-/** Експоненційні затримки з payment-saga.md §4; їхня кількість — це ліміт повторів. */
-export const RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 300_000] as const;
-export const MAX_RETRY_ATTEMPTS = RETRY_DELAYS_MS.length;
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+
+/**
+ * Затримки з payment-saga.md §4, сумарно ~22 год 43 хв (nfr.md §2: повтори до 24 годин).
+ * Їхня кількість — це ліміт повторів.
+ */
+export const RETRY_DELAYS_MS: readonly number[] = [
+  5 * SECOND,
+  30 * SECOND,
+  2 * MINUTE,
+  10 * MINUTE,
+  30 * MINUTE,
+  HOUR,
+  3 * HOUR,
+  6 * HOUR,
+  12 * HOUR,
+];
 
 export interface PaymentRetryTask {
   saga_step_id: string;
@@ -16,10 +32,17 @@ export interface PaymentRetryTask {
 }
 
 export class PaymentRetryQueue {
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly delaysMs: readonly number[] = RETRY_DELAYS_MS,
+  ) {}
+
+  get maxAttempts(): number {
+    return this.delaysMs.length;
+  }
 
   async push(sagaStepId: string, attempt = 1): Promise<void> {
-    const delay = RETRY_DELAYS_MS[Math.min(attempt, MAX_RETRY_ATTEMPTS) - 1]!;
+    const delay = this.delaysMs[Math.min(attempt, this.maxAttempts) - 1]!;
     await this.requeue({ saga_step_id: sagaStepId, attempt, not_before: this.now() + delay });
   }
 

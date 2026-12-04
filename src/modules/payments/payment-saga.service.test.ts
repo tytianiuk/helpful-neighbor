@@ -7,7 +7,7 @@ vi.mock('../../shared/database/pool.js', () => ({
 vi.mock('../../shared/redis/client.js', () => ({ redis: { lpush: vi.fn() }, createRedisConnection: vi.fn() }));
 
 import { redis } from '../../shared/redis/client.js';
-import { MAX_RETRY_ATTEMPTS, PAYMENT_RETRY_QUEUE, PaymentRetryQueue } from './payment-retry.queue.js';
+import { PAYMENT_RETRY_QUEUE, PaymentRetryQueue, RETRY_DELAYS_MS } from './payment-retry.queue.js';
 import { PaymentSagaService } from './payment-saga.service.js';
 import type { SagaStepRow, SagaStepType } from './saga-steps.repository.js';
 
@@ -37,7 +37,7 @@ describe('PaymentSagaService', () => {
     findById: vi.fn(async (id: string) => Object.values(rows).find((row) => row.id === id) ?? null),
   };
   const audit = { insertAudit: vi.fn() };
-  const queue = { push: vi.fn() };
+  const queue = { push: vi.fn(), maxAttempts: RETRY_DELAYS_MS.length };
   let saga: PaymentSagaService;
 
   beforeEach(() => {
@@ -179,7 +179,7 @@ describe('PaymentSagaService', () => {
     it('остання спроба: FAILED, аудит, черга порожня, PAYOUT не виконується', async () => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       gateway.capture.mockRejectedValue(new Error('503'));
-      await saga.retry('step-CAPTURE', MAX_RETRY_ATTEMPTS);
+      await saga.retry('step-CAPTURE', queue.maxAttempts);
 
       expect(steps.markFailed).toHaveBeenCalledWith('step-CAPTURE', '503', expect.anything());
       expect(audit.insertAudit.mock.calls[0]![2]).toBe('PAYMENT_RETRY_EXHAUSTED');
@@ -204,14 +204,30 @@ describe('PaymentSagaService', () => {
     });
   });
 
-  it('PaymentRetryQueue: LPUSH queue:payment_retries з номером спроби та затримкою', async () => {
-    const queueWithClock = new PaymentRetryQueue(() => 1_000);
-    for (const attempt of [1, 2, 3, 4]) await queueWithClock.push('step-1', attempt);
+  describe('PaymentRetryQueue', () => {
+    const pushed = () => vi.mocked(redis.lpush).mock.calls.map(([, value]) => JSON.parse(String(value)));
 
-    const pushed = vi.mocked(redis.lpush).mock.calls.map(([, value]) => JSON.parse(String(value)));
-    expect(pushed.map((task) => task.not_before - 1_000)).toEqual([5_000, 15_000, 60_000, 300_000]);
-    expect(pushed[0]).toEqual({ saga_step_id: 'step-1', attempt: 1, not_before: 6_000 });
-    expect(MAX_RETRY_ATTEMPTS).toBe(4);
-    expect(PAYMENT_RETRY_QUEUE).toBe('queue:payment_retries');
+    it('LPUSH queue:payment_retries: 9 повторів, разом майже 24 години', async () => {
+      const queueWithClock = new PaymentRetryQueue(() => 1_000);
+      for (let attempt = 1; attempt <= queueWithClock.maxAttempts; attempt++) {
+        await queueWithClock.push('step-1', attempt);
+      }
+
+      const delays = pushed().map((task) => task.not_before - 1_000);
+      expect(delays.map((ms) => ms / 1_000)).toEqual([5, 30, 120, 600, 1_800, 3_600, 10_800, 21_600, 43_200]);
+      const totalHours = delays.reduce((sum, ms) => sum + ms, 0) / 3_600_000;
+      expect(totalHours).toBeGreaterThan(22);
+      expect(totalHours).toBeLessThanOrEqual(24);
+      expect(pushed()[0]).toEqual({ saga_step_id: 'step-1', attempt: 1, not_before: 6_000 });
+      expect(PAYMENT_RETRY_QUEUE).toBe('queue:payment_retries');
+    });
+
+    it('графік конфігурується і задає ліміт спроб', async () => {
+      const short = new PaymentRetryQueue(() => 0, [1, 2]);
+      await short.push('step-1', 2);
+
+      expect(short.maxAttempts).toBe(2);
+      expect(pushed()).toEqual([{ saga_step_id: 'step-1', attempt: 2, not_before: 2 }]);
+    });
   });
 });

@@ -21,6 +21,7 @@ export class PaymentRetryWorker {
     private readonly queue: PaymentRetryQueue = paymentRetryQueue,
     private readonly saga: Pick<PaymentSagaService, 'retry'> = paymentSagaService,
     private readonly now: () => number = Date.now,
+    private readonly idleMs: number = IDLE_MS,
   ) {}
 
   start(): void {
@@ -77,6 +78,6 @@ export class PaymentRetryWorker {
   }
 
   private async pause(signal: AbortSignal): Promise<void> {
-    await sleep(IDLE_MS, undefined, { signal }).catch(() => undefined);
+    await sleep(this.idleMs, undefined, { signal }).catch(() => undefined);
   }
 }

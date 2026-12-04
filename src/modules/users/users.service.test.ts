@@ -19,6 +19,7 @@ import { decryptFromBuffer, encryptToBuffer, hashPhone } from '../../shared/cryp
 import { AppError } from '../../shared/errors/app-error.js';
 import type { SessionRepository } from '../auth/session.repository.js';
 import type { DisputesRepository } from '../disputes/disputes.repository.js';
+import type { PresenceRepository } from '../orders/presence.repository.js';
 import type {
   PiiProfileRow,
   UpdatePiiProfileInput,
@@ -91,6 +92,7 @@ describe('UsersService', () => {
   let repo: ReturnType<typeof makeRepo>;
   let sessions: ReturnType<typeof makeSessions>;
   let service: UsersService;
+  const presence = { setOffline: vi.fn() };
   const disputes = { redactReasonsByUser: vi.fn(), lockAndCheckOpenByParticipant: vi.fn() };
 
   beforeEach(() => {
@@ -102,6 +104,7 @@ describe('UsersService', () => {
       repo as unknown as UsersRepository,
       sessions as unknown as SessionRepository,
       disputes as unknown as DisputesRepository,
+      presence as unknown as PresenceRepository,
     );
   });
 
@@ -360,10 +363,11 @@ describe('UsersService', () => {
         return result;
       });
       sessions.delete.mockImplementation(async () => void calls.push('deleteSession'));
+      presence.setOffline.mockImplementation(async () => void calls.push('removeGeo'));
 
       await service.deleteAccount(USER_GUID, TOKEN_HASH);
 
-      expect(calls).toEqual(['BEGIN', 'checkDisputes', 'findUser', 'deletePii', 'wipeOrderPii', 'redactDisputes', 'anonymize', 'COMMIT', 'deleteSession']);
+      expect(calls).toEqual(['BEGIN', 'checkDisputes', 'findUser', 'deletePii', 'wipeOrderPii', 'redactDisputes', 'anonymize', 'COMMIT', 'removeGeo', 'deleteSession']);
       expect(withTransactionMock).toHaveBeenCalledTimes(1);
       expect(repo.findUserById).toHaveBeenCalledWith(USER_GUID, fakeClient, true);
       expect(repo.deletePiiProfile).toHaveBeenCalledWith(USER_GUID, fakeClient);
@@ -371,6 +375,7 @@ describe('UsersService', () => {
       expect(repo.markAnonymized).toHaveBeenCalledWith(USER_GUID, fakeClient);
       expect(disputes.redactReasonsByUser).toHaveBeenCalledWith(USER_GUID, fakeClient);
       expect(sessions.delete).toHaveBeenCalledWith(TOKEN_HASH);
+      expect(presence.setOffline).toHaveBeenCalledWith(USER_GUID);
     });
 
     it('відкритий спір: 409 ACTIVE_DISPUTE_EXISTS без змін і без видалення сесії', async () => {
@@ -386,6 +391,7 @@ describe('UsersService', () => {
       expect(disputes.redactReasonsByUser).not.toHaveBeenCalled();
       expect(repo.markAnonymized).not.toHaveBeenCalled();
       expect(sessions.delete).not.toHaveBeenCalled();
+      expect(presence.setOffline).not.toHaveBeenCalled();
     });
 
     it('збій транзакції: сесія не видаляється, помилка пробрасується', async () => {
@@ -407,6 +413,17 @@ describe('UsersService', () => {
 
       await expect(service.deleteAccount(USER_GUID, TOKEN_HASH)).resolves.toBeUndefined();
       expect(repo.markAnonymized).toHaveBeenCalled();
+      expect(errSpy).toHaveBeenCalled();
+      errSpy.mockRestore();
+    });
+
+    it('збій очищення геопозиції не ламає видалення: сесія все одно видаляється', async () => {
+      repo.findUserById.mockResolvedValue(userRow());
+      presence.setOffline.mockRejectedValueOnce(new Error('redis down'));
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await expect(service.deleteAccount(USER_GUID, TOKEN_HASH)).resolves.toBeUndefined();
+      expect(sessions.delete).toHaveBeenCalledWith(TOKEN_HASH);
       expect(errSpy).toHaveBeenCalled();
       errSpy.mockRestore();
     });

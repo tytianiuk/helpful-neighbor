@@ -1,7 +1,7 @@
 /** queue:payment_retries і PaymentRetryWorker на реальних PostgreSQL і Redis (`docker compose up -d`). */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { paymentGateway } from '../modules/payments/payment-gateway.js';
-import { PAYMENT_RETRY_QUEUE, PaymentRetryQueue } from '../modules/payments/payment-retry.queue.js';
+import { PAYMENT_RETRY_QUEUE, PaymentRetryQueue, RETRY_DELAYS_MS } from '../modules/payments/payment-retry.queue.js';
 import { PaymentSagaService } from '../modules/payments/payment-saga.service.js';
 import { sagaStepsRepository } from '../modules/payments/saga-steps.repository.js';
 import { pool } from '../shared/database/pool.js';
@@ -12,7 +12,7 @@ import { PaymentRetryWorker } from './payment-retry.worker.js';
 
 setupIntegration();
 
-/** Керований годинник замість очікування 5 с … 5 хв. */
+/** Керований годинник замість очікування 5 с … 12 год. */
 let clock = 0;
 const now = () => clock;
 const queue = new PaymentRetryQueue(now);
@@ -45,7 +45,7 @@ const queued = async () => (await redis.lrange(PAYMENT_RETRY_QUEUE, 0, -1)).map(
 
 /** Перемотує час за максимальну затримку й обробляє одну задачу. */
 async function nextAttempt() {
-  clock += 300_001;
+  clock += Math.max(...RETRY_DELAYS_MS) + 1;
   return worker.processNext();
 }
 
@@ -88,22 +88,46 @@ describe('PaymentRetryWorker', () => {
     expect(gateway.capture).toHaveBeenCalledTimes(1);
   });
 
-  it('після 4 невдалих повторів крок FAILED, черга порожня, PAYOUT не виконується', async () => {
+  it('після 9 невдалих повторів крок FAILED, черга порожня, PAYOUT не виконується', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const id = await failedCapture();
     gateway.capture.mockRejectedValue(new Error('503'));
 
-    for (const attempt of [2, 3, 4]) {
+    for (const attempt of [2, 3, 4, 5, 6, 7, 8, 9]) {
       await nextAttempt();
       expect(await queued()).toEqual([expect.objectContaining({ attempt })]);
     }
     await nextAttempt();
 
-    expect(gateway.capture).toHaveBeenCalledTimes(4);
+    expect(gateway.capture).toHaveBeenCalledTimes(9);
     expect(gateway.payout).not.toHaveBeenCalled();
     expect(await queued()).toEqual([]);
     expect(await sagaSteps(id)).toEqual({ HOLD: 'SUCCEEDED', CAPTURE: 'FAILED' });
     expect(await retryAudit(id)).toEqual(['PAYMENT_RETRY_EXHAUSTED']);
+  });
+
+  it('з мілісекундним графіком фоновий воркер проходить усі 9 повторів сам', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const id = await failedCapture();
+    const capture = (await sagaStepsRepository.find(id, 'CAPTURE'))!;
+    await redis.del(PAYMENT_RETRY_QUEUE);
+    gateway.capture.mockRejectedValue(new Error('503'));
+
+    const fast = new PaymentRetryQueue(Date.now, RETRY_DELAYS_MS.map(() => 5));
+    const background = new PaymentRetryWorker(
+      fast,
+      new PaymentSagaService(gateway, sagaStepsRepository, fast),
+      Date.now,
+      5,
+    );
+    await fast.push(capture.id);
+    background.start();
+    await vi.waitFor(async () => expect((await sagaSteps(id)).CAPTURE).toBe('FAILED'), { timeout: 4_000 });
+    await background.stop();
+
+    expect(gateway.capture).toHaveBeenCalledTimes(9);
+    expect(await retryAudit(id)).toEqual(['PAYMENT_RETRY_EXHAUSTED']);
+    expect(await queued()).toEqual([]);
   });
 
   it('збій БД під час повтору не губить задачу й не витрачає спробу', async () => {

@@ -3,6 +3,7 @@ import { decryptFromBuffer, encryptToBuffer, hashPhone } from '../../shared/cryp
 import { AppError } from '../../shared/errors/app-error.js';
 import { SessionRepository, sessionRepository } from '../auth/session.repository.js';
 import { DisputesRepository, disputesRepository } from '../disputes/disputes.repository.js';
+import { PresenceRepository, presenceRepository } from '../orders/presence.repository.js';
 import { connectionHub } from '../realtime/connection-hub.js';
 import {
   UsersRepository,
@@ -55,6 +56,7 @@ export class UsersService {
     private readonly users: UsersRepository = usersRepository,
     private readonly sessions: SessionRepository = sessionRepository,
     private readonly disputes: DisputesRepository = disputesRepository,
+    private readonly presence: PresenceRepository = presenceRepository,
   ) {}
 
   /** Профіль поточного користувача з розшифрованими власними PII. */
@@ -158,7 +160,8 @@ export class UsersService {
    * pii_profiles → DELETE (разом із phone_hash, номер звільняється);
    * order_pii → exact_address_enc = NULL, wiped_at = NOW();
    * disputes.reason → '[REDACTED]' (спори, де користувач замовник або виконавець);
-   * users.is_anonymized = TRUE. Після коміту видаляється поточна сесія в Redis.
+   * users.is_anonymized = TRUE. Після коміту з Redis видаляються геопозиція
+   * (geo:executors, executor:online) та поточна сесія.
    * Поки користувач є учасником відкритого спору, видалення відхиляється з ACTIVE_DISPUTE_EXISTS
    * (GDPR ст. 17(3)(e)).
    */
@@ -179,6 +182,12 @@ export class UsersService {
       await this.users.markAnonymized(userGuid, client);
     });
     connectionHub.disconnectUser(userGuid);
+
+    try {
+      await this.presence.setOffline(userGuid);
+    } catch (err) {
+      console.error(`Не вдалося видалити геопозицію після GDPR-видалення (${userGuid}):`, err);
+    }
 
     try {
       await this.sessions.delete(tokenHash);

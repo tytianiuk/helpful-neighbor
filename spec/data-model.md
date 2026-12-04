@@ -246,7 +246,7 @@ CREATE TABLE idempotency_keys (
 
 1. Під час виконання замовлення сервіс розшифровує `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника лише тоді, коли `orders.status` перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION` і запит робить призначений `executor_guid`.
 2. Після завершення або скасування фоновий обробник очищує `order_pii.exact_address_enc = NULL` і записує `wiped_at = NOW()`.
-3. Транзакція видаляє рядок із `pii_profiles` за `user_guid`, встановлює `users.is_anonymized = TRUE` і очищує `order_pii` для всіх замовлень користувача. У `disputes`, де користувач замовник або виконавець, `reason` замінюється на `[REDACTED]`. Поки хоча б один із таких спорів відкритий, видалення відхиляється (`409 ACTIVE_DISPUTE_EXISTS`, GDPR ст. 17(3)(e)). Історія в `orders`, `saga_steps` та `audit_logs` залишається цілісною, але повністю знеособленою.
+3. Транзакція видаляє рядок із `pii_profiles` за `user_guid`, встановлює `users.is_anonymized = TRUE` і очищує `order_pii` для всіх замовлень користувача. Після коміту з Redis видаляються його запис у `geo:executors`, ключ `executor:online:{user_guid}` та поточна сесія. У `disputes`, де користувач замовник або виконавець, `reason` замінюється на `[REDACTED]`. Поки хоча б один із таких спорів відкритий, видалення відхиляється (`409 ACTIVE_DISPUTE_EXISTS`, GDPR ст. 17(3)(e)). Історія в `orders`, `saga_steps` та `audit_logs` залишається цілісною, але повністю знеособленою.
 4. Номер телефону після GDPR-видалення звільняється: `phone_hash` видаляється разом із рядком `pii_profiles`, тож інший акаунт може підтвердити цей номер.
 
 ---
@@ -257,10 +257,10 @@ CREATE TABLE idempotency_keys (
 
 | Ключ | Тип | Призначення | TTL |
 | :--- | :--- | :--- | :--- |
-| `geo:executors` | `GEO` | Координати (`lng`, `lat`) активних виконавців для пошуку `GEORADIUS 2 km` | Оновлюється пінгами |
-| `executor:online:{user_guid}` | `STRING` | Маркер активності виконавця; після зникнення ключа фоновий таймер видаляє `user_guid` із `geo:executors` | `30 сек` |
+| `geo:executors` | `GEO` | Координати (`lng`, `lat`) онлайн-виконавців із `PUT /executor/status` та `POST /executor/location` для майбутнього push-матчингу. Стрічка доручень у радіусі 2 км читається не звідси, а SQL-запитом у PostgreSQL | Без TTL; запис прибирають `OFFLINE` та `DELETE /me` |
+| `executor:online:{user_guid}` | `STRING` | Маркер активності виконавця; після зникнення ключа `StaleExecutorWorker` (ще не реалізований) має видаляти `user_guid` із `geo:executors` | `30 сек` |
 | `session:{token_hash}` | `HASH` | Дані сесії (`user_guid`, `can_execute`, `is_moderator`) | `7 днів` |
-| `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху або вичерпання 4 повторів) |
+| `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху або вичерпання 9 повторів (~23 год)) |
 
 ### S3 / LocalStack (Об'єктне сховище)
 

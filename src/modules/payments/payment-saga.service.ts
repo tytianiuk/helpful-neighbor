@@ -1,7 +1,7 @@
 import { withTransaction } from '../../shared/database/pool.js';
 import { ordersRepository, type OrdersRepository } from '../orders/orders.repository.js';
 import { paymentGateway, type GatewayResult, type PaymentGateway } from './payment-gateway.js';
-import { MAX_RETRY_ATTEMPTS, PaymentRetryQueue, paymentRetryQueue } from './payment-retry.queue.js';
+import { PaymentRetryQueue, paymentRetryQueue } from './payment-retry.queue.js';
 import { SagaStepsRepository, sagaStepsRepository, type SagaStepRow } from './saga-steps.repository.js';
 
 export const GATEWAY_TIMEOUT_MS = 5_000;
@@ -68,7 +68,7 @@ export class PaymentSagaService {
 
   /**
    * Повтор кроку з черги (PaymentRetryWorker) з тим самим idempotency_key.
-   * Після MAX_RETRY_ATTEMPTS невдач крок стає FAILED. Збої БД прокидаються воркеру.
+   * Після вичерпання графіка затримок черги крок стає FAILED. Збої БД прокидаються воркеру.
    */
   async retry(stepId: string, attempt: number): Promise<void> {
     const step = await this.steps.findById(stepId);
@@ -79,7 +79,7 @@ export class PaymentSagaService {
       const meta = { saga_step_id: step.id, step_type: step.step_type, attempt };
 
       if (!outcome.ok) {
-        if (attempt < MAX_RETRY_ATTEMPTS) {
+        if (attempt < this.retries.maxAttempts) {
           await this.retries.push(step.id, attempt + 1);
           await this.steps.recordError(step.id, outcome.error);
           return;
