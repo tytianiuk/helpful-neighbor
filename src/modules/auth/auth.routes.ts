@@ -17,7 +17,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
   // POST /api/v1/auth/logout
   app.post('/auth/logout', { preHandler: [authenticate] }, async (request, reply) => {
-    await authService.logout(request.auth.tokenHash);
+    await authService.logout(request.auth.userGuid, request.auth.tokenHash);
     return reply.status(204).send();
   });
 };

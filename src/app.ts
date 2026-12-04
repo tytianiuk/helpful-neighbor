@@ -4,8 +4,11 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { env } from './config/env.js';
 import { registerAuthContext } from './modules/auth/auth.middleware.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
+import { disputesRoutes } from './modules/disputes/disputes.routes.js';
 import { executorRoutes } from './modules/orders/executor.routes.js';
 import { ordersRoutes } from './modules/orders/orders.routes.js';
+import { realtimeRoutes } from './modules/realtime/realtime.routes.js';
+import { redactUrlToken } from './modules/realtime/redact-url.js';
 import { usersRoutes } from './modules/users/users.routes.js';
 import { checkPostgres } from './shared/database/pool.js';
 import { registerErrorHandler } from './shared/errors/app-error.js';
@@ -40,6 +43,14 @@ export async function buildApp(): Promise<FastifyInstance> {
             : 'debug',
       // Токени сесії не повинні потрапляти в логи
       redact: ['req.headers.authorization'],
+      serializers: {
+        req: (request) => ({
+          method: request.method,
+          url: redactUrlToken(request.url),
+          host: request.host,
+          remoteAddress: request.ip,
+        }),
+      },
     },
     trustProxy: true,
   });
@@ -52,7 +63,6 @@ export async function buildApp(): Promise<FastifyInstance> {
     allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   });
 
-  // WebSocket-плагін підключено; маршрут /ws/v1 буде додано в модулі realtime
   await app.register(websocket);
 
   registerAuthContext(app);
@@ -81,6 +91,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(usersRoutes, { prefix: '/api/v1' });
   await app.register(executorRoutes, { prefix: '/api/v1' });
   await app.register(ordersRoutes, { prefix: '/api/v1' });
+  await app.register(disputesRoutes, { prefix: '/api/v1' });
+  await app.register(realtimeRoutes); // /ws/v1 — без префікса /api
 
   return app;
 }

@@ -122,7 +122,7 @@ describe('HTTP: auth + users', () => {
 
       expect(res.statusCode).toBe(204);
       expect(res.body).toBe('');
-      expect(authServiceMock.logout).toHaveBeenCalledWith(TOKEN_HASH);
+      expect(authServiceMock.logout).toHaveBeenCalledWith(expect.any(String), TOKEN_HASH);
     });
 
     it('401 без токена і з невідомим токеном', async () => {

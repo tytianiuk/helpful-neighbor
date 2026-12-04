@@ -60,6 +60,8 @@ services:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-LocalStackadmin}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-LocalStackadmin123}
       AWS_DEFAULT_REGION: ${S3_REGION:-eu-central-1}
+      # Origin фронтенду, якому дозволено прямий PUT/GET за Presigned URL
+      CORS_ORIGIN: ${APP_URL:-http://localhost:3000}
     entrypoint:
       - /bin/sh
       - -c
@@ -68,6 +70,9 @@ services:
         aws --endpoint-url=http://s3:4566 s3api put-bucket-lifecycle-configuration \
           --bucket ${S3_BUCKET:-neighbor-reports} \
           --lifecycle-configuration '{"Rules":[{"ID":"expire-reports-14d","Status":"Enabled","Filter":{"Prefix":"reports/"},"Expiration":{"Days":14}}]}'
+        aws --endpoint-url=http://s3:4566 s3api put-bucket-cors \
+          --bucket ${S3_BUCKET:-neighbor-reports} \
+          --cors-configuration '{"CORSRules":[{"AllowedOrigins":["'"$$CORS_ORIGIN"'"],"AllowedMethods":["PUT","GET","HEAD"],"AllowedHeaders":["*"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":300}]}'
 
 volumes:
   postgres_data:

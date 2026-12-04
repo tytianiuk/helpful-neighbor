@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { hashGoogleSub, hashSessionToken, encryptToBuffer } from '../../shared/crypto/pii.js';
 import { pool, withTransaction } from '../../shared/database/pool.js';
 import { AppError } from '../../shared/errors/app-error.js';
+import { connectionHub } from '../realtime/connection-hub.js';
 import { UsersRepository, usersRepository, type UserRow } from '../users/users.repository.js';
 import { SESSION_TTL_SECONDS, SessionRepository, sessionRepository } from './session.repository.js';
 
@@ -118,8 +119,9 @@ export class AuthService {
   }
 
   /** Вихід: видаляє ключ session:{token_hash} із Redis. */
-  async logout(tokenHash: string): Promise<void> {
+  async logout(userGuid: string, tokenHash: string): Promise<void> {
     await this.sessions.delete(tokenHash);
+    connectionHub.disconnectSession(userGuid, tokenHash);
   }
 }
 

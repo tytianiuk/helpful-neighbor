@@ -20,6 +20,7 @@ import {
 import { DisputesRepository, disputesRepository, type DisputeResolution } from '../disputes/disputes.repository.js';
 import { PaymentSagaService, paymentSagaService } from '../payments/payment-saga.service.js';
 import { SagaStepsRepository, sagaStepsRepository, type SagaStepRow } from '../payments/saga-steps.repository.js';
+import { OrderEvents, orderEvents, type OrderStatusSnapshot } from '../realtime/order-events.js';
 import { UsersRepository, usersRepository } from '../users/users.repository.js';
 import { assertTransition, invalidTransition, PRIVATE_ACCESS_STATUSES, type OrderStatus } from './order.fsm.js';
 import {
@@ -116,6 +117,7 @@ export class OrdersService {
     private readonly saga: PaymentSagaService = paymentSagaService,
     private readonly reports: ReportsRepository = reportsRepository,
     private readonly disputes: DisputesRepository = disputesRepository,
+    private readonly events: OrderEvents = orderEvents,
   ) {}
 
   // ─── Створення (PENDING_PAYMENT → HOLD → SEARCHING | CANCELLED) ───
@@ -198,6 +200,7 @@ export class OrdersService {
   private async finishHold(scope: IdempotencyScope, order: OrderRow, hold: SagaStepRow): Promise<CreatedOrderDto> {
     const outcome = await this.saga.hold(hold);
 
+    let changed: OrderRow | undefined;
     const dto = await withTransaction(async (client) => {
       const to: OrderStatus = outcome.ok ? 'SEARCHING' : 'CANCELLED';
       const current = await this.orders.findById(order.id, client, true);
@@ -218,8 +221,10 @@ export class OrdersService {
         await this.steps.markFailed(hold.id, outcome.error, client);
       }
       await this.idempotency.saveResponse(scope, order.id, outcome.ok ? 201 : 402, body, client);
+      changed = updated;
       return body;
     });
+    if (changed) this.events.statusChanged(changed);
 
     if (!dto) {
       return this.replayCreate(scope, (await this.idempotency.find(scope.userGuid, scope.key))!);
@@ -236,13 +241,14 @@ export class OrdersService {
     await this.requireVerifiedExecutor(userGuid);
     const scope = this.scope(userGuid, key, 'ACCEPT_ORDER', [orderId]);
 
-    const body = await this.idempotent(scope, orderId, async (client) => {
+    const body = await this.idempotent(scope, orderId, async (client, changed) => {
       assertTransition('SEARCHING', 'ACCEPTED');
       const order = await this.orders.accept(orderId, userGuid, client);
       if (!order) {
         throw await this.explainAcceptFailure(orderId, userGuid, client);
       }
       await this.audit(client, orderId, userGuid, 'SEARCHING', 'ACCEPTED');
+      changed(order);
       return toOrderDto(order); // без private_details: відповідь зберігається в БД
     });
 
@@ -265,10 +271,11 @@ export class OrdersService {
 
   async start(userGuid: string, key: string, orderId: string): Promise<StatusDto> {
     await this.requireActiveUser(userGuid);
-    return this.idempotent(this.scope(userGuid, key, 'START_ORDER', [orderId]), orderId, async (client) => {
+    return this.idempotent(this.scope(userGuid, key, 'START_ORDER', [orderId]), orderId, async (client, changed) => {
       const order = await this.lockOrder(orderId, client);
       if (order.executor_guid !== userGuid) throw forbidden();
-      await this.applyTransition(client, orderId, order.status, 'IN_PROGRESS', userGuid, { executorGuid: userGuid });
+      const guard = { executorGuid: userGuid };
+      changed(await this.applyTransition(client, orderId, order.status, 'IN_PROGRESS', userGuid, guard));
       return { id: orderId, status: 'IN_PROGRESS' as const };
     });
   }
@@ -311,7 +318,7 @@ export class OrdersService {
       throw err;
     }
 
-    return this.idempotent(scope, orderId, async (client) => {
+    return this.idempotent(scope, orderId, async (client, changed) => {
       const updated = await this.applyTransition(
         client,
         orderId,
@@ -321,6 +328,7 @@ export class OrdersService {
         { executorGuid: userGuid },
         { photoS3Key: s3Key },
       );
+      changed(updated);
       return { id: orderId, status: updated.status, confirm_deadline_at: iso(updated.confirm_deadline_at) };
     });
   }
@@ -341,12 +349,13 @@ export class OrdersService {
 
   async confirm(userGuid: string, key: string, orderId: string): Promise<StatusDto> {
     await this.requireActiveUser(userGuid);
-    const body = await this.idempotent(this.scope(userGuid, key, 'CONFIRM_ORDER', [orderId]), orderId, async (client) => {
+    const scope = this.scope(userGuid, key, 'CONFIRM_ORDER', [orderId]);
+    const body = await this.idempotent(scope, orderId, async (client, changed) => {
       const order = await this.lockOrder(orderId, client);
       if (order.customer_guid !== userGuid) throw forbidden();
       // DISPUTED → COMPLETED дозволено лише модератору
       if (order.status !== 'PENDING_CONFIRMATION') throw invalidTransition(order.status, 'COMPLETED');
-      await this.applyTransition(client, orderId, order.status, 'COMPLETED', userGuid);
+      changed(await this.applyTransition(client, orderId, order.status, 'COMPLETED', userGuid));
       await this.steps.insertPending(orderId, 'CAPTURE', order.reward_amount, client);
       return { id: orderId, status: 'COMPLETED' as const };
     });
@@ -357,7 +366,8 @@ export class OrdersService {
   /** SEARCHING скасовує замовник; ACCEPTED — лише призначений виконавець (відмова). */
   async cancel(userGuid: string, key: string, orderId: string): Promise<StatusDto> {
     await this.requireActiveUser(userGuid);
-    const body = await this.idempotent(this.scope(userGuid, key, 'CANCEL_ORDER', [orderId]), orderId, async (client) => {
+    const scope = this.scope(userGuid, key, 'CANCEL_ORDER', [orderId]);
+    const body = await this.idempotent(scope, orderId, async (client, changed) => {
       const order = await this.lockOrder(orderId, client);
       const isCustomer = order.customer_guid === userGuid;
       const isExecutor = order.executor_guid === userGuid;
@@ -367,7 +377,7 @@ export class OrdersService {
       }
       if (order.status === 'SEARCHING' ? !isCustomer : !isExecutor) throw forbidden();
 
-      await this.applyTransition(client, orderId, order.status, 'CANCELLED', userGuid);
+      changed(await this.applyTransition(client, orderId, order.status, 'CANCELLED', userGuid));
       await this.steps.insertPending(orderId, 'REFUND', order.reward_amount, client);
       return { id: orderId, status: 'CANCELLED' as const };
     });
@@ -375,60 +385,76 @@ export class OrdersService {
     return body;
   }
 
-  // ─── Системні таймери та арбітраж (воркери й маршрути спорів — наступні етапи) ───
+  // ─── Системні таймери (src/workers) та арбітраж ───
 
   /** SearchTimeout: SEARCHING із простроченим search_expires_at → CANCELLED + REFUND. */
   async expireSearch(orderId: string): Promise<boolean> {
-    const done = await withTransaction(async (client) => {
+    const expired = await withTransaction(async (client) => {
       const order = await this.orders.transition(orderId, 'SEARCHING', 'CANCELLED', client, { searchExpired: true });
-      if (!order) return false;
+      if (!order) return null;
       await this.afterTransition(client, orderId, null, 'SEARCHING', 'CANCELLED');
       await this.steps.insertPending(orderId, 'REFUND', order.reward_amount, client);
-      return true;
+      return order;
     });
-    if (done) await this.saga.settleRefund(orderId);
-    return done;
+    if (!expired) return false;
+    this.events.statusChanged(expired);
+    await this.saga.settleRefund(orderId);
+    return true;
   }
 
   /** AutoConfirm: PENDING_CONFIRMATION після confirm_deadline_at → COMPLETED + CAPTURE → PAYOUT. */
   async autoConfirm(orderId: string): Promise<boolean> {
-    const done = await withTransaction(async (client) => {
+    const confirmed = await withTransaction(async (client) => {
       const order = await this.orders.transition(orderId, 'PENDING_CONFIRMATION', 'COMPLETED', client, {
         confirmExpired: true,
       });
-      if (!order) return false;
+      if (!order) return null;
       await this.afterTransition(client, orderId, null, 'PENDING_CONFIRMATION', 'COMPLETED');
       await this.steps.insertPending(orderId, 'CAPTURE', order.reward_amount, client);
-      return true;
+      return order;
     });
-    if (done) await this.saga.settleCompletion(orderId);
-    return done;
+    if (!confirmed) return false;
+    this.events.statusChanged(confirmed);
+    await this.saga.settleCompletion(orderId);
+    return true;
   }
 
   /** PENDING_CONFIRMATION → DISPUTED у межах 2-годинного вікна; виплата не запускається. */
-  async openDispute(userGuid: string, orderId: string, reason: string) {
+  async openDispute(userGuid: string, key: string, orderId: string, reason: string) {
     await this.requireActiveUser(userGuid);
-    return withTransaction(async (client) => {
-      const order = await this.lockOrder(orderId, client);
-      if (order.customer_guid !== userGuid) throw forbidden();
-      await this.applyTransition(client, orderId, order.status, 'DISPUTED', userGuid, { confirmOpen: true });
-      const disputeId = await this.disputes.insert(orderId, userGuid, reason, client);
-      return { dispute_id: disputeId, order_id: orderId, status: 'DISPUTED' as const };
-    });
+    const scope = this.scope(userGuid, key, 'OPEN_DISPUTE', [orderId, reason]);
+    return this.idempotent(
+      scope,
+      orderId,
+      async (client, changed) => {
+        const order = await this.lockOrder(orderId, client);
+        if (order.customer_guid !== userGuid) throw forbidden();
+        changed(await this.applyTransition(client, orderId, order.status, 'DISPUTED', userGuid, { confirmOpen: true }));
+        const disputeId = await this.disputes.insert(orderId, userGuid, reason, client);
+        return { dispute_id: disputeId, order_id: orderId, status: 'DISPUTED' as const };
+      },
+      201,
+    );
   }
 
   /** Вердикт модератора. Права модератора перевіряються за БД. */
-  async resolveDispute(moderatorGuid: string, orderId: string, resolution: DisputeResolution) {
+  async resolveDispute(moderatorGuid: string, key: string, disputeId: string, resolution: DisputeResolution) {
     const moderator = await this.requireActiveUser(moderatorGuid);
     if (!moderator.is_moderator) throw forbidden();
-    const to: OrderStatus = resolution === 'PAYOUT_EXECUTOR' ? 'COMPLETED' : 'CANCELLED';
+    const disputeNotFound = () => new AppError('NOT_FOUND', 'Спір не знайдено');
+    const dispute = await this.disputes.findById(disputeId);
+    if (!dispute) throw disputeNotFound();
 
-    const result = await withTransaction(async (client) => {
+    const orderId = dispute.order_id;
+    const to = resolution === 'PAYOUT_EXECUTOR' ? ('COMPLETED' as const) : ('CANCELLED' as const);
+    const scope = this.scope(moderatorGuid, key, 'RESOLVE_DISPUTE', [disputeId, resolution]);
+
+    const result = await this.idempotent(scope, orderId, async (client, changed) => {
       const order = await this.lockOrder(orderId, client);
       if (order.status !== 'DISPUTED') throw invalidTransition(order.status, to);
-      await this.applyTransition(client, orderId, order.status, to, moderatorGuid);
-      const disputeId = await this.disputes.resolve(orderId, moderatorGuid, resolution, client);
-      if (!disputeId) throw notFound();
+      const meta = { dispute_id: disputeId, resolution };
+      changed(await this.applyTransition(client, orderId, order.status, to, moderatorGuid, {}, {}, meta));
+      if (!(await this.disputes.resolve(orderId, moderatorGuid, resolution, client))) throw disputeNotFound();
       await this.steps.insertPending(orderId, to === 'COMPLETED' ? 'CAPTURE' : 'REFUND', order.reward_amount, client);
       return { dispute_id: disputeId, order_status: to, resolution };
     });
@@ -515,11 +541,12 @@ export class OrdersService {
     actorGuid: string | null,
     guard: TransitionGuard = {},
     patch: TransitionPatch = {},
+    auditMeta: Record<string, string> = {},
   ): Promise<OrderRow> {
     assertTransition(from, to);
     const order = await this.orders.transition(orderId, from, to, client, guard, patch);
     if (!order) throw invalidTransition(from, to);
-    await this.afterTransition(client, orderId, actorGuid, from, to);
+    await this.afterTransition(client, orderId, actorGuid, from, to, auditMeta);
     return order;
   }
 
@@ -529,15 +556,23 @@ export class OrdersService {
     actorGuid: string | null,
     from: OrderStatus,
     to: OrderStatus,
+    auditMeta: Record<string, string> = {},
   ): Promise<void> {
     if (to === 'COMPLETED' || to === 'CANCELLED') {
       await this.orders.wipeOrderPii(orderId, client);
     }
-    await this.audit(client, orderId, actorGuid, from, to);
+    await this.audit(client, orderId, actorGuid, from, to, auditMeta);
   }
 
-  private audit(client: PoolClient, orderId: string, actorGuid: string | null, from: OrderStatus, to: OrderStatus) {
-    return this.orders.insertAudit(orderId, actorGuid, 'ORDER_STATUS_CHANGED', { from, to }, client);
+  private audit(
+    client: PoolClient,
+    orderId: string,
+    actorGuid: string | null,
+    from: OrderStatus,
+    to: OrderStatus,
+    meta: Record<string, string> = {},
+  ) {
+    return this.orders.insertAudit(orderId, actorGuid, 'ORDER_STATUS_CHANGED', { from, to, ...meta }, client);
   }
 
   // ─── Idempotency (ADR_010) ───
@@ -553,18 +588,31 @@ export class OrdersService {
     return record.response_body as T;
   }
 
-  /** Резерв ключа, дія та збереження відповіді — одна транзакція. */
-  private idempotent<T>(scope: IdempotencyScope, orderId: string, action: (client: PoolClient) => Promise<T>): Promise<T> {
-    return withTransaction(async (client) => {
+  /**
+   * Резерв ключа, дія та збереження відповіді — одна транзакція.
+   * Подія про перехід, переданий у `changed`, надсилається лише після коміту; повтор її не дублює.
+   */
+  private async idempotent<T>(
+    scope: IdempotencyScope,
+    orderId: string,
+    action: (client: PoolClient, changed: (order: OrderStatusSnapshot) => void) => Promise<T>,
+    statusCode = 200,
+  ): Promise<T> {
+    let transitioned: OrderStatusSnapshot | undefined;
+    const result = await withTransaction(async (client) => {
       if (!(await this.idempotency.claim(scope, client))) {
         const record = (await this.idempotency.find(scope.userGuid, scope.key, client))!;
         assertSameRequest(record, scope);
         return record.response_body as T;
       }
-      const body = await action(client);
-      await this.idempotency.saveResponse(scope, orderId, 200, body, client);
+      const body = await action(client, (order) => {
+        transitioned = order;
+      });
+      await this.idempotency.saveResponse(scope, orderId, statusCode, body, client);
       return body;
     });
+    if (transitioned) this.events.statusChanged(transitioned);
+    return result;
   }
 }
 

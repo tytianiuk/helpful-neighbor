@@ -161,6 +161,26 @@ export class OrdersRepository {
     return result.rows[0] ?? null;
   }
 
+  async findExpiredSearchIds(limit: number, db: Queryable = pool): Promise<string[]> {
+    const result = await run<{ id: string }>(
+      db,
+      `SELECT id FROM orders WHERE status = 'SEARCHING' AND search_expires_at <= NOW()
+        ORDER BY search_expires_at LIMIT $1`,
+      [limit],
+    );
+    return result.rows.map((row) => row.id);
+  }
+
+  async findExpiredConfirmationIds(limit: number, db: Queryable = pool): Promise<string[]> {
+    const result = await run<{ id: string }>(
+      db,
+      `SELECT id FROM orders WHERE status = 'PENDING_CONFIRMATION' AND confirm_deadline_at <= NOW()
+        ORDER BY confirm_deadline_at LIMIT $1`,
+      [limit],
+    );
+    return result.rows.map((row) => row.id);
+  }
+
   /** `metadata` не повинна містити PII. actorGuid = null для системних таймерів. */
   async insertAudit(
     orderId: string,

@@ -1,9 +1,47 @@
 import type { Pool } from 'pg';
-import type { Queryable } from '../../shared/database/pool.js';
+import { pool, type Queryable } from '../../shared/database/pool.js';
+import type { OrderStatus } from '../orders/order.fsm.js';
+import type { OrderCategory } from '../orders/orders.repository.js';
 
 export type DisputeResolution = 'PAYOUT_EXECUTOR' | 'REFUND_CUSTOMER';
 
+export interface DisputeDetailsRow {
+  id: string;
+  order_id: string;
+  opened_by_guid: string;
+  moderator_guid: string | null;
+  reason: string;
+  resolution: DisputeResolution | null;
+  created_at: Date;
+  resolved_at: Date | null;
+  order_status: OrderStatus;
+  customer_guid: string;
+  executor_guid: string | null;
+  category: OrderCategory;
+  description: string;
+  reward_amount: number;
+  photo_s3_key: string | null;
+}
+
+const SELECT_DETAILS = `SELECT d.id, d.order_id, d.opened_by_guid, d.moderator_guid, d.reason, d.resolution,
+       d.created_at, d.resolved_at, o.status AS order_status, o.customer_guid, o.executor_guid,
+       o.category, o.description, o.reward_amount, o.photo_s3_key
+  FROM disputes d
+  JOIN orders o ON o.id = d.order_id`;
+
 export class DisputesRepository {
+  async findById(disputeId: string, db: Queryable = pool): Promise<DisputeDetailsRow | null> {
+    const result = await (db as Pool).query<DisputeDetailsRow>(`${SELECT_DETAILS} WHERE d.id = $1`, [disputeId]);
+    return result.rows[0] ?? null;
+  }
+
+  async listOpen(db: Queryable = pool): Promise<DisputeDetailsRow[]> {
+    const result = await (db as Pool).query<DisputeDetailsRow>(
+      `${SELECT_DETAILS} WHERE d.resolved_at IS NULL ORDER BY d.created_at LIMIT 100`,
+    );
+    return result.rows;
+  }
+
   async insert(orderId: string, openedByGuid: string, reason: string, db: Queryable): Promise<string> {
     const result = await (db as Pool).query<{ id: string }>(
       `INSERT INTO disputes (order_id, opened_by_guid, reason) VALUES ($1, $2, $3) RETURNING id`,

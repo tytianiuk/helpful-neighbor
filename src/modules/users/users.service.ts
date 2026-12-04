@@ -2,6 +2,7 @@ import { withTransaction } from '../../shared/database/pool.js';
 import { decryptFromBuffer, encryptToBuffer, hashPhone } from '../../shared/crypto/pii.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import { SessionRepository, sessionRepository } from '../auth/session.repository.js';
+import { connectionHub } from '../realtime/connection-hub.js';
 import {
   UsersRepository,
   usersRepository,
@@ -166,6 +167,7 @@ export class UsersService {
       await this.users.wipeOrderPiiByCustomer(userGuid, client);
       await this.users.markAnonymized(userGuid, client);
     });
+    connectionHub.disconnectUser(userGuid);
 
     try {
       await this.sessions.delete(tokenHash);

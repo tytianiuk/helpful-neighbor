@@ -222,7 +222,7 @@ describe('AuthService', () => {
 
   describe('logout', () => {
     it('видаляє ключ сесії за хешем токена', async () => {
-      await service.logout('hash-of-token');
+      await service.logout('user-guid', 'hash-of-token');
       expect(sessions.delete).toHaveBeenCalledWith('hash-of-token');
     });
   });

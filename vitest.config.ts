@@ -5,5 +5,7 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     setupFiles: ['./src/test/setup-env.ts'],
+    // Інтеграційні файли ділять одну тестову БД і Redis DB 15
+    fileParallelism: false,
   },
 });

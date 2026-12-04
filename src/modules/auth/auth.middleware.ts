@@ -35,13 +35,18 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
     throw new AppError('UNAUTHORIZED', 'Відсутній або некоректний заголовок Authorization');
   }
 
-  const tokenHash = hashSessionToken(match[1]);
+  request.auth = await resolveSession(match[1]);
+}
+
+/** Спільна перевірка токена для REST і WebSocket. */
+export async function resolveSession(token: string): Promise<AuthContext> {
+  const tokenHash = hashSessionToken(token);
   const session = await sessionRepository.find(tokenHash);
   if (!session) {
     throw new AppError('UNAUTHORIZED', 'Сесія недійсна або прострочена');
   }
 
-  request.auth = {
+  return {
     userGuid: session.userGuid,
     tokenHash,
     role: session.isModerator ? 'MODERATOR' : session.canExecute ? 'EXECUTOR' : 'CUSTOMER',
