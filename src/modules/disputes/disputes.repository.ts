@@ -42,6 +42,15 @@ export class DisputesRepository {
     return result.rows;
   }
 
+  /** Спори замовлень, де користувач замовник або виконавець (GDPR-експорт). */
+  async listByParticipant(userGuid: string, db: Queryable = pool): Promise<DisputeDetailsRow[]> {
+    const result = await (db as Pool).query<DisputeDetailsRow>(
+      `${SELECT_DETAILS} WHERE o.customer_guid = $1 OR o.executor_guid = $1 ORDER BY d.created_at`,
+      [userGuid],
+    );
+    return result.rows;
+  }
+
   /**
    * Чи є користувач учасником відкритого спору. Блокує замовлення, де спір є або може з'явитися,
    * щоб паралельне відкриття спору не проскочило між перевіркою та видаленням акаунта.

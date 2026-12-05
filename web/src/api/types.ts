@@ -37,6 +37,15 @@ export interface ProfilePatch {
   home_address?: string;
 }
 
+/** GET /me/export. Містить розшифровані PII: лише в пам'яті, на пристрої не кешується. */
+export interface DataExport {
+  exported_at: string;
+  profile: Profile & { registered_at: string };
+  orders_as_customer: Record<string, unknown>[];
+  orders_as_executor: Record<string, unknown>[];
+  disputes: Record<string, unknown>[];
+}
+
 export interface TelegramLink {
   bot_url: string;
   token: string;
@@ -105,6 +114,27 @@ export interface Dispute {
   created_at: string;
   resolved_at: string | null;
   photo_url: string | null;
+  /** Лише для модератора-неучасника, поки замовлення в DISPUTED. */
+  participant_contacts?: ParticipantContacts;
+  /** Лише для модератора. */
+  status_history?: StatusHistoryEntry[];
+}
+
+export interface StatusHistoryEntry {
+  action: 'ORDER_CREATED' | 'ORDER_STATUS_CHANGED';
+  created_at: string;
+  metadata: { from?: OrderStatus; to?: OrderStatus; dispute_id?: string; resolution?: DisputeResolution };
+}
+
+export interface ParticipantContact {
+  full_name: string | null;
+  phone: string | null;
+}
+
+export interface ParticipantContacts {
+  customer: ParticipantContact;
+  executor: ParticipantContact;
+  exact_address: string | null;
 }
 
 export interface AdminDispute {

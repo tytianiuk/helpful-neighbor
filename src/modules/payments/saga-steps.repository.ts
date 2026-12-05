@@ -15,6 +15,10 @@ export interface SagaStepRow {
   error_message?: string | null;
 }
 
+export type SagaStepHistoryRow = Pick<SagaStepRow, 'order_id' | 'step_type' | 'status' | 'amount'> & {
+  created_at: Date;
+};
+
 const COLUMNS = 'id, order_id, step_type, status, amount, idempotency_key, error_message';
 
 export class SagaStepsRepository {
@@ -34,6 +38,17 @@ export class SagaStepsRepository {
       [orderId, stepType],
     );
     return result.rows[0] ?? null;
+  }
+
+  /** Історія кроків для GDPR-експорту: без службових помилок та ідентифікаторів шлюзу. */
+  async listByOrderIds(orderIds: string[], db: Queryable = pool): Promise<SagaStepHistoryRow[]> {
+    const result = await (db as Pool).query<SagaStepHistoryRow>(
+      `SELECT order_id, step_type, status, amount, created_at
+         FROM saga_steps WHERE order_id = ANY($1::uuid[])
+        ORDER BY created_at, ctid`,
+      [orderIds],
+    );
+    return result.rows;
   }
 
   async findById(stepId: string, db: Queryable = pool): Promise<SagaStepRow | null> {

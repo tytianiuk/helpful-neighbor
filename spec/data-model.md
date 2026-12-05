@@ -244,7 +244,7 @@ CREATE TABLE idempotency_keys (
 
 ## 4. Механізм видалення даних (GDPR) та захисту PII
 
-1. Під час виконання замовлення сервіс розшифровує `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника лише тоді, коли `orders.status` перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION` і запит робить призначений `executor_guid`.
+1. Під час виконання замовлення сервіс розшифровує `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника для іншої особи лише тоді, коли `orders.status` перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION` і запит робить призначений `executor_guid`. Винятки: власник отримує власні дані (`GET /me`, `GET /me/export`); модератор-неучасник бачить контакти сторін та адресу, поки замовлення в `DISPUTED` (`audit_logs.action = 'DISPUTE_CONTACTS_VIEWED'`). Експорт фіксується як `PERSONAL_DATA_EXPORTED`.
 2. Після завершення або скасування фоновий обробник очищує `order_pii.exact_address_enc = NULL` і записує `wiped_at = NOW()`.
 3. Транзакція видаляє рядок із `pii_profiles` за `user_guid`, встановлює `users.is_anonymized = TRUE` і очищує `order_pii` для всіх замовлень користувача. Після коміту з Redis видаляються його запис у `geo:executors`, ключ `executor:online:{user_guid}` та поточна сесія. У `disputes`, де користувач замовник або виконавець, `reason` замінюється на `[REDACTED]`. Поки хоча б один із таких спорів відкритий, видалення відхиляється (`409 ACTIVE_DISPUTE_EXISTS`, GDPR ст. 17(3)(e)). Історія в `orders`, `saga_steps` та `audit_logs` залишається цілісною, але повністю знеособленою.
 4. Номер телефону після GDPR-видалення звільняється: `phone_hash` видаляється разом із рядком `pii_profiles`, тож інший акаунт може підтвердити цей номер.
@@ -263,6 +263,8 @@ CREATE TABLE idempotency_keys (
 | `tg_verify:{token}` | `STRING` | Одноразовий токен підтвердження телефону → `user_guid`; видаляється при `/start` (`GETDEL`) | `5 хв` |
 | `tg_chat:{chat_id}` | `STRING` | Чат Telegram, від якого очікується контакт → `user_guid`; видаляється після успіху чи остаточної відмови | `5 хв` |
 | `ratelimit:tg_link:{user_guid}` | `STRING` | Лічильник виданих посилань (не більше 5 у вікні) | `10 хв` |
+| `ratelimit:profile_update:{user_guid}` | `STRING` | Лічильник `PATCH /me/profile` (не більше 10 у вікні) | `10 хв` |
+| `ratelimit:data_export:{user_guid}` | `STRING` | Лічильник `GET /me/export` (не більше 5 у вікні) | `10 хв` |
 | `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху або вичерпання 9 повторів (~23 год)) |
 
 ### S3 / LocalStack (Об'єктне сховище)

@@ -45,7 +45,7 @@ src/
 
 1. Жодне ім'я, телефон, Google ID чи точна адреса не можуть потрапити в таблиці `users`, `orders`, `saga_steps`, `disputes` або `audit_logs`, оскільки всі зв'язки будуються виключно через анонімний `user_guid`.
 2. Поля `full_name_enc`, `phone_enc`, `home_address_enc` у таблиці `pii_profiles` та `exact_address_enc` у таблиці `order_pii` повинні шифруватися алгоритмом **AES-256-GCM** на рівні застосунку (ключ `PII_ENCRYPTION_KEY`) перед записом у PostgreSQL, а для пошуку акаунта використовується хеш `SHA-256(google_sub + GOOGLE_SUB_HASH_PEPPER)`.
-3. Розшифровувати `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника дозволено виключно тоді, коли запит робить призначений `orders.executor_guid`, а замовлення перебуває у статусі `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`.
+3. Розшифровувати `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника дозволено виключно тоді, коли запит робить призначений `orders.executor_guid`, а замовлення перебуває у статусі `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`. Винятки (`ADR_007`): власник отримує власні дані (`GET /me`, `GET /me/export`); модератор, який не є учасником замовлення, бачить контакти сторін та адресу лише у статусі `DISPUTED` із записом в `audit_logs`. Модератор не може виносити вердикт у власному спорі.
 4. При переході замовлення в статус `COMPLETED` або `CANCELLED` необхідно обов'язково обнуляти `order_pii.exact_address_enc = NULL` та проставляти `wiped_at = NOW()`, а при виклику `DELETE /api/v1/me` — видаляти запис із `pii_profiles`, затирати всі `order_pii` користувача та встановлювати `users.is_anonymized = TRUE`.
 5. Унікальність номера телефону забезпечується колонкою `pii_profiles.phone_hash` = `HMAC-SHA256(phone, PHONE_HASH_PEPPER)` (окремий секрет, не `GOOGLE_SUB_HASH_PEPPER`). Унікальним є лише підтверджений номер (`phone_verified = TRUE`). Відкритий номер ніколи не порівнюється й не логується.
 
@@ -62,7 +62,7 @@ src/
 
 ## 5. Redis та S3
 
-* Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`, `tg_verify:{token}` та `tg_chat:{chat_id}` з TTL `5 хв`, `ratelimit:tg_link:{user_guid}` з TTL `10 хв`).
+* Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`, `tg_verify:{token}` та `tg_chat:{chat_id}` з TTL `5 хв`, `ratelimit:tg_link:{user_guid}`, `ratelimit:profile_update:{user_guid}`, `ratelimit:data_export:{user_guid}` з TTL `10 хв`).
 * Завантаження фотозвітів у S3 або LocalStack відбувається лише з клієнта через Presigned URL (`TTL 5 хв`, шаблон `reports/{order_id}/{uuid}.jpg`), а перед переведенням замовлення у `PENDING_CONFIRMATION` бекенд зобов'язаний виконати `HeadObject` і перевірити існування файлу та його розмір (не більше `5 МБ`).
 
 ---

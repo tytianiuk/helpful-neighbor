@@ -5,6 +5,7 @@ import { SessionRepository, sessionRepository } from '../auth/session.repository
 import { DisputesRepository, disputesRepository } from '../disputes/disputes.repository.js';
 import { PresenceRepository, presenceRepository } from '../orders/presence.repository.js';
 import { connectionHub } from '../realtime/connection-hub.js';
+import { RateLimitRepository, rateLimitRepository } from './rate-limit.repository.js';
 import {
   UsersRepository,
   usersRepository,
@@ -57,6 +58,7 @@ export class UsersService {
     private readonly sessions: SessionRepository = sessionRepository,
     private readonly disputes: DisputesRepository = disputesRepository,
     private readonly presence: PresenceRepository = presenceRepository,
+    private readonly limits: RateLimitRepository = rateLimitRepository,
   ) {}
 
   /** Профіль поточного користувача з розшифрованими власними PII. */
@@ -78,8 +80,11 @@ export class UsersService {
    *  - відхиляється з PHONE_ALREADY_USED, якщо номер уже підтверджено іншим акаунтом;
    *  - зберігає phone_hash для перевірки унікальності;
    *  - скидає phone_verified та can_execute (вихід на лінію вимагає підтвердженого номера).
+   * Кожен виклик враховується в ліміті (429 RATE_LIMITED) ще до звернення до БД.
    */
   async updateProfile(userGuid: string, tokenHash: string, input: UpdateProfileInput): Promise<UserProfileDto> {
+    await this.limits.consumeProfileUpdate(userGuid);
+
     const result = await withTransaction(async (client) => {
       const user = await this.users.findUserById(userGuid, client, true);
       if (!user || user.is_anonymized) {

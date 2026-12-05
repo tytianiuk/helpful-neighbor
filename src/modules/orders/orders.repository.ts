@@ -21,6 +21,12 @@ export interface OrderRow {
   closed_at: Date | null;
 }
 
+export interface StatusHistoryRow {
+  action: string;
+  created_at: Date;
+  metadata: Record<string, unknown>;
+}
+
 export interface NearbyOrderRow {
   id: string;
   category: OrderCategory;
@@ -96,6 +102,15 @@ export class OrdersRepository {
       [orderId],
     );
     return result.rows[0]?.exact_address_enc ?? null;
+  }
+
+  async findExactAddressesEnc(orderIds: string[], db: Queryable = pool): Promise<Map<string, Buffer | null>> {
+    const result = await run<{ order_id: string; exact_address_enc: Buffer | null }>(
+      db,
+      `SELECT order_id, exact_address_enc FROM order_pii WHERE order_id = ANY($1::uuid[])`,
+      [orderIds],
+    );
+    return new Map(result.rows.map((row) => [row.order_id, row.exact_address_enc]));
   }
 
   async wipeOrderPii(orderId: string, db: Queryable): Promise<void> {
@@ -181,9 +196,22 @@ export class OrdersRepository {
     return result.rows.map((row) => row.id);
   }
 
-  /** `metadata` не повинна містити PII. actorGuid = null для системних таймерів. */
+  /** Усі замовлення, де користувач замовник або виконавець (GDPR-експорт, без LIMIT). */
+  async listAllByParticipant(userGuid: string, db: Queryable = pool): Promise<OrderRow[]> {
+    const result = await run<OrderRow>(
+      db,
+      `SELECT ${COLUMNS} FROM orders WHERE customer_guid = $1 OR executor_guid = $1 ORDER BY created_at`,
+      [userGuid],
+    );
+    return result.rows;
+  }
+
+  /**
+   * `metadata` не повинна містити PII. actorGuid = null для системних таймерів,
+   * orderId = null для подій поза замовленням.
+   */
   async insertAudit(
-    orderId: string,
+    orderId: string | null,
     actorGuid: string | null,
     action: string,
     metadata: Record<string, unknown>,
@@ -195,6 +223,19 @@ export class OrdersRepository {
       action,
       JSON.stringify(metadata),
     ]);
+  }
+
+  /** Створення та переходи FSM замовлення з audit_logs, від найстаріших; actor_guid не читається. */
+  async listStatusHistory(orderId: string, db: Queryable = pool): Promise<StatusHistoryRow[]> {
+    const result = await run<StatusHistoryRow>(
+      db,
+      `SELECT action, created_at, metadata
+         FROM audit_logs
+        WHERE order_id = $1 AND action IN ('ORDER_CREATED', 'ORDER_STATUS_CHANGED')
+        ORDER BY created_at, ctid`,
+      [orderId],
+    );
+    return result.rows;
   }
 
   /** Вільні доручення в радіусі (haversine по округлених координатах), без власних. */

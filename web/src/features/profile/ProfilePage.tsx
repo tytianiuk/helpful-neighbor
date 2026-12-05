@@ -60,6 +60,38 @@ function ProfileForm({ profile }: { profile: Profile }) {
   );
 }
 
+const EXPORT_FILE_NAME = 'neighbor-helper-export.json';
+
+/** Віддає JSON файлом через тимчасовий Blob URL: ні IndexedDB, ні localStorage (ADR_007). */
+function saveJsonFile(data: unknown, fileName: string): void {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // Відкладено: частина браузерів читає URL уже після click()
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function DataExportButton() {
+  const download = useMutation({
+    // Нічого не повертає, щоб розшифровані дані не осіли в кеші мутацій
+    mutationFn: async () => saveJsonFile(await meApi.export(), EXPORT_FILE_NAME),
+    gcTime: 0,
+  });
+
+  return (
+    <>
+      <ErrorBanner error={download.error} />
+      <button type="button" className="button button-secondary" disabled={download.isPending} onClick={() => download.mutate()}>
+        Завантажити мої дані (JSON)
+      </button>
+    </>
+  );
+}
+
 export function ProfilePage() {
   const { profile, logout, forget } = useAuth();
   const queue = useQueue();
@@ -78,6 +110,7 @@ export function ProfilePage() {
         </>
       )}
 
+      <DataExportButton />
       <button
         type="button"
         className="button button-secondary"

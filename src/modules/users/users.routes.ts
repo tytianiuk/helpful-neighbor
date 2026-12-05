@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { authenticate } from '../auth/auth.middleware.js';
+import { dataExportService } from './data-export.service.js';
 import { phoneVerificationService } from './phone-verification.service.js';
 import { PHONE_E164_RE } from './phone.js';
 import { usersService } from './users.service.js';
@@ -28,6 +29,12 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
   app.get('/me', async (request, reply) => {
     const profile = await usersService.getProfile(request.auth.userGuid);
     return reply.status(200).send(profile);
+  });
+
+  // GET /api/v1/me/export  (GDPR-експорт власних даних)
+  app.get('/me/export', async (request, reply) => {
+    const data = await dataExportService.exportData(request.auth.userGuid);
+    return reply.header('Cache-Control', 'no-store').send(data);
   });
 
   // PATCH /api/v1/me/profile

@@ -26,6 +26,7 @@ import type {
   UserRow,
   UsersRepository,
 } from './users.repository.js';
+import type { RateLimitRepository } from './rate-limit.repository.js';
 import { UsersService } from './users.service.js';
 
 const USER_GUID = '550e8400-e29b-41d4-a716-446655440000';
@@ -94,6 +95,7 @@ describe('UsersService', () => {
   let service: UsersService;
   const presence = { setOffline: vi.fn() };
   const disputes = { redactReasonsByUser: vi.fn(), lockAndCheckOpenByParticipant: vi.fn() };
+  const limits = { consumeProfileUpdate: vi.fn() };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -105,6 +107,7 @@ describe('UsersService', () => {
       sessions as unknown as SessionRepository,
       disputes as unknown as DisputesRepository,
       presence as unknown as PresenceRepository,
+      limits as unknown as RateLimitRepository,
     );
   });
 
@@ -165,6 +168,21 @@ describe('UsersService', () => {
       repo.updatePiiProfile.mockImplementation(async (_g: string, patch: UpdatePiiProfileInput) =>
         applyPatch(profileRow(), patch),
       );
+    });
+
+    it('перевищений ліміт → RATE_LIMITED ще до звернення до БД', async () => {
+      limits.consumeProfileUpdate.mockRejectedValueOnce(
+        new AppError('RATE_LIMITED', 'Забагато запитів', { retry_after: 60 }),
+      );
+
+      await expect(service.updateProfile(USER_GUID, TOKEN_HASH, { phone: '+380931112233' })).rejects.toMatchObject({
+        code: 'RATE_LIMITED',
+        statusCode: 429,
+        details: { retry_after: 60 },
+      });
+      expect(limits.consumeProfileUpdate).toHaveBeenCalledWith(USER_GUID);
+      expect(withTransactionMock).not.toHaveBeenCalled();
+      expect(repo.isPhoneVerifiedByAnotherUser).not.toHaveBeenCalled();
     });
 
     it('шифрує передані поля перед записом і не передає відкритий текст', async () => {

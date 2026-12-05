@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, GetBucketLifecycleConfigurationCommand } from '@aws-sdk/client-s3';
 import { describe, expect, it, vi } from 'vitest';
+import { encryptToBuffer } from '../../shared/crypto/pii.js';
 import { pool } from '../../shared/database/pool.js';
 import { reportsRepository } from '../../shared/s3/reports.repository.js';
 import { s3, S3_BUCKET } from '../../shared/s3/client.js';
@@ -13,6 +14,7 @@ import {
   createCustomer,
   createExecutor,
   createModerator,
+  createUser,
   expectWiped,
   expireDeadline,
   get,
@@ -39,6 +41,29 @@ async function disputedOrder() {
   const res = await open(flow.customer, flow.id);
   expect(res.statusCode).toBe(201);
   return { ...flow, disputeId: res.json().dispute_id as string };
+}
+
+const EXECUTOR_PHONE = '+380931112233';
+
+async function setContact(user: TestUser, name: string, phone: string) {
+  await pool.query('UPDATE pii_profiles SET full_name_enc = $2, phone_enc = $3 WHERE user_guid = $1', [
+    user.guid,
+    encryptToBuffer(name),
+    encryptToBuffer(phone),
+  ]);
+}
+
+async function contactViews(orderId: string) {
+  const result = await pool.query(
+    `SELECT actor_guid, metadata FROM audit_logs WHERE order_id = $1 AND action = 'DISPUTE_CONTACTS_VIEWED'`,
+    [orderId],
+  );
+  return result.rows;
+}
+
+/** Учасник спору, якому згодом надали права модератора. */
+async function promote(user: TestUser) {
+  await pool.query('UPDATE users SET is_moderator = TRUE WHERE user_guid = $1', [user.guid]);
 }
 
 async function disputeCount(orderId: string): Promise<number> {
@@ -106,10 +131,11 @@ describe('POST /orders/:id/dispute', () => {
 });
 
 describe('Читання спорів', () => {
-  it('GET /disputes/:id — учасники та модератор, без адреси й телефону', async () => {
+  it('GET /disputes/:id — учасники отримують картку без адреси, телефонів та імен', async () => {
     const { customer, executor, id, disputeId } = await disputedOrder();
+    await setContact(executor, 'Петро Виконавець', EXECUTOR_PHONE);
 
-    for (const user of [customer, executor, await createModerator()]) {
+    for (const user of [customer, executor]) {
       const res = await get(user, `/disputes/${disputeId}`);
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({
@@ -123,12 +149,102 @@ describe('Читання спорів', () => {
         resolved_at: null,
         photo_url: expect.stringContaining('X-Amz-Signature'),
       });
+      expect(res.json()).not.toHaveProperty('participant_contacts');
+      expect(res.json()).not.toHaveProperty('status_history');
       expect(res.body).not.toContain(ADDRESS);
       expect(res.body).not.toContain(PHONE);
+      expect(res.body).not.toContain(EXECUTOR_PHONE);
+      expect(res.body).not.toContain('Петро');
     }
+    expect(await contactViews(id)).toEqual([]);
 
     expect((await get(await createExecutor(), `/disputes/${disputeId}`)).statusCode).toBe(403);
     expect((await get(customer, `/disputes/${randomUUID()}`)).statusCode).toBe(404);
+  });
+
+  it('модератор під час DISPUTED отримує контакти обох сторін; перегляд фіксується в аудиті', async () => {
+    const { customer, executor, id, disputeId } = await disputedOrder();
+    await setContact(customer, 'Олена Замовник', PHONE);
+    await setContact(executor, 'Петро Виконавець', EXECUTOR_PHONE);
+    const moderator = await createModerator();
+
+    const res = await get(moderator, `/disputes/${disputeId}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.json().participant_contacts).toEqual({
+      customer: { full_name: 'Олена Замовник', phone: PHONE },
+      executor: { full_name: 'Петро Виконавець', phone: EXECUTOR_PHONE },
+      exact_address: ADDRESS,
+    });
+    expect(await contactViews(id)).toEqual([{ actor_guid: moderator.guid, metadata: { dispute_id: disputeId } }]);
+
+    // Список спорів контактів не містить
+    const list = await get(moderator, '/admin/disputes');
+    expect(list.body).not.toContain(ADDRESS);
+    expect(list.body).not.toContain(PHONE);
+    expect(list.body).not.toContain(EXECUTOR_PHONE);
+
+    // Після вердикту контакти більше не віддаються
+    await resolve(moderator, disputeId, 'REFUND_CUSTOMER');
+    const after = await get(moderator, `/disputes/${disputeId}`);
+    expect(after.json()).not.toHaveProperty('participant_contacts');
+    expect(after.body).not.toContain(PHONE);
+    expect(await contactViews(id)).toHaveLength(1);
+  });
+
+  it.each(['customer', 'executor'] as const)('модератор, який є %s спору, контактів не отримує', async (role) => {
+    const flow = await disputedOrder();
+    await promote(flow[role]);
+
+    const res = await get(flow[role], `/disputes/${flow.disputeId}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).not.toHaveProperty('participant_contacts');
+    expect(res.body).not.toContain(ADDRESS);
+    expect(await contactViews(flow.id)).toEqual([]);
+  });
+
+  it('відсутні дані профілю повертаються як null', async () => {
+    const { executor, disputeId } = await disputedOrder();
+    await pool.query('DELETE FROM pii_profiles WHERE user_guid = $1', [executor.guid]);
+
+    const res = await get(await createUser({ isModerator: true }), `/disputes/${disputeId}`);
+
+    expect(res.json().participant_contacts.executor).toEqual({ full_name: null, phone: null });
+  });
+
+  it('модератор отримує status_history: переходи по порядку, без GUID, PII та службових подій', async () => {
+    const { customer, executor, id, disputeId } = await disputedOrder();
+    const moderator = await createModerator();
+    await pool.query(
+      `INSERT INTO audit_logs (order_id, action, metadata) VALUES ($1, 'PAYMENT_RETRY_SUCCEEDED', '{}')`,
+      [id],
+    );
+    const history = async () => (await get(moderator, `/disputes/${disputeId}`)).json().status_history;
+    const entry = (action: string, metadata: object) => ({ action, created_at: expect.any(String), metadata });
+    const step = (from: string, to: string) => entry('ORDER_STATUS_CHANGED', { from, to });
+
+    await get(moderator, `/disputes/${disputeId}`); // перегляд контактів не засмічує хронологію
+    const expected = [
+      entry('ORDER_CREATED', { to: 'PENDING_PAYMENT' }),
+      step('PENDING_PAYMENT', 'SEARCHING'),
+      step('SEARCHING', 'ACCEPTED'),
+      step('ACCEPTED', 'IN_PROGRESS'),
+      step('IN_PROGRESS', 'PENDING_CONFIRMATION'),
+      step('PENDING_CONFIRMATION', 'DISPUTED'),
+    ];
+    expect(await history()).toEqual(expected);
+    const serialized = JSON.stringify(await history());
+    for (const secret of [customer.guid, executor.guid, ADDRESS, PHONE, REASON]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    await resolve(moderator, disputeId, 'REFUND_CUSTOMER');
+    expect(await history()).toEqual([
+      ...expected,
+      entry('ORDER_STATUS_CHANGED', { from: 'DISPUTED', to: 'CANCELLED', dispute_id: disputeId, resolution: 'REFUND_CUSTOMER' }),
+    ]);
   });
 
   it('GET /admin/disputes — лише модератор і лише відкриті спори', async () => {
@@ -188,6 +304,30 @@ describe('POST /admin/disputes/:id/resolve', () => {
     // Новий ключ для вже вирішеного спору — конфлікт стану
     expect((await resolve(moderator, disputeId, resolution)).statusCode).toBe(409);
   });
+
+  it.each(['customer', 'executor'] as const)(
+    'модератор, який є %s замовлення, не може винести вердикт: 403 без змін',
+    async (role) => {
+      const flow = await disputedOrder();
+      await promote(flow[role]);
+      const key = randomUUID();
+
+      for (const resolution of ['PAYOUT_EXECUTOR', 'REFUND_CUSTOMER']) {
+        const res = await resolve(flow[role], flow.disputeId, resolution, key);
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error.code).toBe('FORBIDDEN');
+      }
+
+      expect(await sagaSteps(flow.id)).toEqual({ HOLD: 'SUCCEEDED' });
+      expect((await auditTrail(flow.id)).at(-1)).toBe('DISPUTED');
+      const stored = await pool.query('SELECT moderator_guid, resolution FROM disputes WHERE id = $1', [flow.disputeId]);
+      expect(stored.rows).toEqual([{ moderator_guid: null, resolution: null }]);
+      const keys = await pool.query('SELECT 1 FROM idempotency_keys WHERE idem_key = $1', [key]);
+      expect(keys.rowCount).toBe(0);
+      // Незалежний модератор вирішує той самий спір
+      expect((await resolve(await createModerator(), flow.disputeId, 'REFUND_CUSTOMER')).statusCode).toBe(200);
+    },
+  );
 
   it('не модератор — 403, невідомий спір — 404, некоректний вердикт — 400', async () => {
     const { customer, executor, id, disputeId } = await disputedOrder();

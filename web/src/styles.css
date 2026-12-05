@@ -23,6 +23,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 dt { color: var(--muted); font-size: 0.85rem; }
 dd { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
 a { color: var(--primary); }
+.history { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.5rem; }
+.tel-link { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 
 .app { min-height: 100dvh; display: flex; flex-direction: column; }
 .header {

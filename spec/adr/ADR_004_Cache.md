@@ -11,7 +11,8 @@ Redis 7 (з AOF) використовується лише з ключами з 
 - `session:{token_hash}` – сесії, TTL 7 днів (ADR_008);
 - `geo:executors` (`GEOADD` / `ZREM`) та `executor:online:{user_guid}` (TTL 30 с) – позиції виконавців онлайн;
 - `queue:payment_retries` (`LPUSH` / `BRPOP`) – черга повторів платежів (ADR_006);
-- `tg_verify:{token}`, `tg_chat:{chat_id}` (TTL 5 хв) та `ratelimit:tg_link:{user_guid}` (TTL 10 хв) – підтвердження телефону (ADR_009).
+- `tg_verify:{token}`, `tg_chat:{chat_id}` (TTL 5 хв) та `ratelimit:tg_link:{user_guid}` (TTL 10 хв) – підтвердження телефону (ADR_009);
+- `ratelimit:profile_update:{user_guid}` (ADR_009) та `ratelimit:data_export:{user_guid}` (ADR_007), TTL 10 хв – ліміти запитів.
 
 **Пошук доручень у радіусі до 2 км** (`GET /api/v1/orders/nearby`) виконується **в PostgreSQL**: формула гаверсинуса по округлених координатах замовлень у статусі `SEARCHING`.
 

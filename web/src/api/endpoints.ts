@@ -4,6 +4,7 @@ import type {
   AdminDispute,
   CreatedOrder,
   CreateOrderInput,
+  DataExport,
   Dispute,
   DisputeResolution,
   LoginResult,
@@ -22,6 +23,7 @@ export const authApi = {
 export const meApi = {
   get: () => request<Profile>('GET', '/me'),
   update: (patch: ProfilePatch) => request<Profile>('PATCH', '/me/profile', { body: patch }),
+  export: () => request<DataExport>('GET', '/me/export'),
   telegramLink: () => request<TelegramLink>('POST', '/me/phone/telegram-link'),
   remove: () => request<void>('DELETE', '/me'),
   /** Лише для TELEGRAM_BOT_MODE=mock: імітація оновлення від бота. */

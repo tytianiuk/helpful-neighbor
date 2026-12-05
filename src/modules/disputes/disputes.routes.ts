@@ -16,8 +16,10 @@ export const disputesRoutes: FastifyPluginAsync = async (app) => {
     return reply.status(201).send(dispute);
   });
 
-  app.get('/disputes/:id', async (request) => {
+  app.get('/disputes/:id', async (request, reply) => {
     const { id } = idParamsSchema.parse(request.params);
+    // Відповідь модератору містить PII — не кешувати
+    reply.header('Cache-Control', 'no-store');
     return disputesService.getById(request.auth.userGuid, id);
   });
 

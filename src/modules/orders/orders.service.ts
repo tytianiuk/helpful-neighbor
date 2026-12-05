@@ -456,13 +456,15 @@ export class OrdersService {
     );
   }
 
-  /** Вердикт модератора. Права модератора перевіряються за БД. */
+  /** Вердикт модератора. Права перевіряються за БД; власний спір судити не можна. */
   async resolveDispute(moderatorGuid: string, key: string, disputeId: string, resolution: DisputeResolution) {
     const moderator = await this.requireActiveUser(moderatorGuid);
     if (!moderator.is_moderator) throw forbidden();
     const disputeNotFound = () => new AppError('NOT_FOUND', 'Спір не знайдено');
     const dispute = await this.disputes.findById(disputeId);
     if (!dispute) throw disputeNotFound();
+    // Конфлікт інтересів: учасник замовлення не може бути арбітром
+    if (dispute.customer_guid === moderatorGuid || dispute.executor_guid === moderatorGuid) throw forbidden();
 
     const orderId = dispute.order_id;
     const to = resolution === 'PAYOUT_EXECUTOR' ? ('COMPLETED' as const) : ('CANCELLED' as const);
