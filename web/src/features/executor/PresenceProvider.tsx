@@ -3,21 +3,24 @@ import { executorApi } from '../../api/endpoints';
 import { ApiError, errorMessage } from '../../api/errors';
 import { useAuth } from '../../auth/AuthProvider';
 import { PING_INTERVAL_MS } from '../../config';
-import type { Point } from '../../geo/presets';
+import { currentPosition, type Point } from '../../geo/presets';
 import { useRealtime } from '../../realtime/RealtimeProvider';
 
 const PRESENCE_TTL_MS = 30_000;
-
-export type LocationSource = 'gps' | 'manual';
+const GEO_ERROR = 'Доступ до геолокації заборонено або недоступний у браузері';
 
 interface PresenceValue {
   online: boolean;
   busy: boolean;
   error: string | null;
   position: Point | null;
-  source: LocationSource;
+  /** Чи працює watchPosition. */
+  tracking: boolean;
+  /** Лише відстеження позиції, статус не змінюється. */
   useGps(): void;
-  setManual(point: Point): void;
+  /** Свіжі координати пристрою, відстеження та вихід на лінію. */
+  locate(): Promise<void>;
+  /** З уже отриманими координатами; без них — те саме, що locate. */
   goOnline(): Promise<void>;
   goOffline(): Promise<void>;
 }
@@ -38,9 +41,11 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [position, setPosition] = useState<Point | null>(null);
-  const [source, setSource] = useState<LocationSource>('manual');
+  const [tracking, setTracking] = useState(false);
   const positionRef = useRef(position);
   const lastSent = useRef(0);
+  // Офлайн і logout скасовують вихід на лінію, що ще триває
+  const attempt = useRef(0);
   positionRef.current = position;
 
   /** PUT ONLINE: повертає на лінію після того, як TTL міг спливти (ADR_002, ADR_011). */
@@ -96,17 +101,17 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
   }, [online, beat, announce, onReconnect]);
 
   useEffect(() => {
-    if (source !== 'gps' || !navigator.geolocation) return;
+    if (!tracking || !navigator.geolocation) return;
     const watch = navigator.geolocation.watchPosition(
       ({ coords }) => {
         setPosition({ lat: coords.latitude, lng: coords.longitude });
         setError(null);
       },
-      () => setError('GPS недоступний. Оберіть точку вручну.'),
+      () => setError(GEO_ERROR),
       { enableHighAccuracy: true, maximumAge: 5_000 },
     );
     return () => navigator.geolocation.clearWatch(watch);
-  }, [source]);
+  }, [tracking]);
 
   // Зміна телефону скидає can_execute
   useEffect(() => {
@@ -115,43 +120,50 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!user) {
+      attempt.current += 1;
       setPosition(null);
-      setSource('manual');
+      setTracking(false);
       setError(null);
     }
   }, [user]);
 
   const useGps = useCallback(() => {
-    if (!navigator.geolocation) setError('Геолокація недоступна');
-    else setSource('gps');
+    if (!navigator.geolocation) setError(GEO_ERROR);
+    else setTracking(true);
   }, []);
 
-  const setManual = useCallback(
-    (point: Point) => {
-      setSource('manual');
-      setPosition(point);
-      positionRef.current = point;
+  const connect = useCallback(
+    async (fresh: boolean) => {
+      const id = ++attempt.current;
+      setBusy(true);
       setError(null);
-      if (online) beat();
+      try {
+        if (fresh || !positionRef.current) {
+          const point = await currentPosition().catch(() => null);
+          if (id !== attempt.current) return;
+          if (!point) return setError(GEO_ERROR);
+          positionRef.current = point;
+          setPosition(point);
+        }
+        setTracking(true);
+        await announce();
+        if (id === attempt.current) setOnline(true);
+      } catch {
+        // повідомлення вже в error
+      } finally {
+        if (id === attempt.current) setBusy(false);
+      }
     },
-    [online, beat],
+    [announce],
   );
 
-  const goOnline = useCallback(async () => {
-    if (!positionRef.current) return setError('Спочатку оберіть місцезнаходження');
-    setBusy(true);
-    try {
-      await announce();
-      setOnline(true);
-    } catch {
-      // повідомлення вже в error
-    } finally {
-      setBusy(false);
-    }
-  }, [announce]);
+  const locate = useCallback(() => connect(true), [connect]);
+  const goOnline = useCallback(() => connect(false), [connect]);
 
   const goOffline = useCallback(async () => {
+    attempt.current += 1;
     setOnline(false); // пінги припиняються одразу, навіть якщо запит не дійде
+    setTracking(false);
     setBusy(true);
     try {
       await executorApi.offline();
@@ -164,8 +176,8 @@ export function PresenceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ online, busy, error, position, source, useGps, setManual, goOnline, goOffline }),
-    [online, busy, error, position, source, useGps, setManual, goOnline, goOffline],
+    () => ({ online, busy, error, position, tracking, useGps, locate, goOnline, goOffline }),
+    [online, busy, error, position, tracking, useGps, locate, goOnline, goOffline],
   );
   return <PresenceContext.Provider value={value}>{children}</PresenceContext.Provider>;
 }

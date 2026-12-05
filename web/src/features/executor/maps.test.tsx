@@ -15,9 +15,9 @@ const presence = {
   busy: false,
   error: null,
   position: HERE as { lat: number; lng: number } | null,
-  source: 'manual' as 'manual' | 'gps',
+  tracking: false,
   useGps: vi.fn(),
-  setManual: vi.fn(),
+  locate: vi.fn(),
   goOnline: vi.fn(),
   goOffline: vi.fn(),
 };
@@ -55,7 +55,7 @@ const card = (text: string) => screen.getByText(text).closest('li')!;
 beforeEach(() => {
   resetMap();
   signIn();
-  Object.assign(presence, { online: true, position: HERE, source: 'manual' });
+  Object.assign(presence, { online: true, position: HERE, tracking: false });
   presence.useGps.mockClear();
 });
 afterEach(() => {

@@ -1,7 +1,6 @@
 import { lazy, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthProvider';
-import { LocationPicker } from '../../components/LocationPicker';
 import { MapSlot } from '../../components/map/MapSlot';
 import { ErrorBanner } from '../../components/ui';
 import { useOrderList } from '../orders/hooks';
@@ -37,20 +36,22 @@ export function ExecutorPage() {
             className={presence.online ? 'switch switch-on' : 'switch'}
             role="switch"
             aria-checked={presence.online}
-            disabled={presence.busy || (!presence.online && !presence.position)}
+            disabled={presence.busy && !presence.online}
             onClick={() => void (presence.online ? presence.goOffline() : presence.goOnline())}
           >
             <span>{presence.online ? 'На лінії' : 'Офлайн'}</span>
             <span aria-hidden="true">{presence.online ? '●' : '○'}</span>
           </button>
           <ErrorBanner error={presence.error} />
-          <LocationPicker
-            value={presence.position}
-            onSelect={presence.setManual}
-            onGps={presence.useGps}
-            gpsActive={presence.source === 'gps'}
-            withMap={false}
-          />
+          <button
+            type="button"
+            className="button button-secondary"
+            aria-pressed={presence.tracking}
+            disabled={presence.busy}
+            onClick={() => void presence.locate()}
+          >
+            {presence.tracking ? '✓ Відстежую мою геолокацію' : 'Використати мою геолокацію'}
+          </button>
           {presence.online && <p className="muted">Тримайте застосунок відкритим: у фоні координати не передаються.</p>}
         </>
       )}

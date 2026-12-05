@@ -9,9 +9,6 @@ export function LocationPicker(props: {
   value: Point | null;
   onSelect(point: Point): void;
   onGps(): void;
-  gpsActive?: boolean;
-  /** false — на екрані вже є інша мапа. */
-  withMap?: boolean;
 }) {
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
@@ -21,14 +18,10 @@ export function LocationPicker(props: {
   return (
     <fieldset className="stack">
       <legend>Точка на мапі</legend>
-      {props.withMap !== false && (
-        <>
-          <MapSlot>
-            <MapPicker value={props.value} onSelect={props.onSelect} />
-          </MapSlot>
-          <p className="muted">Торкніться мапи або перетягніть маркер.</p>
-        </>
-      )}
+      <MapSlot>
+        <MapPicker value={props.value} onSelect={props.onSelect} />
+      </MapSlot>
+      <p className="muted">Торкніться мапи або перетягніть маркер.</p>
       <label>
         Район Києва
         <select
@@ -46,8 +39,8 @@ export function LocationPicker(props: {
           ))}
         </select>
       </label>
-      <button type="button" className="button button-secondary" aria-pressed={props.gpsActive} onClick={props.onGps}>
-        {props.gpsActive ? '✓ Відстежую мою геолокацію' : 'Моя геолокація'}
+      <button type="button" className="button button-secondary" onClick={props.onGps}>
+        Моя геолокація
       </button>
       <details>
         <summary>Ввести координати вручну</summary>

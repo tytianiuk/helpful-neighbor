@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionStore } from '../../auth/session-store';
 import { apiError, mockFetch, signIn, type Reply } from '../../test/helpers';
 import { PresenceProvider, usePresence } from './PresenceProvider';
+import { stubGeolocation } from '../../test/geolocation';
 
 const realtime = { ping: vi.fn(() => true), onReconnect: vi.fn((_: () => void) => () => undefined) };
 const auth = { user: { user_guid: 'u', can_execute: true, is_moderator: false } };
@@ -17,6 +18,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   realtime.ping.mockReset().mockReturnValue(true);
   signIn();
+  stubGeolocation(point);
 });
 afterEach(() => {
   cleanup();
@@ -28,7 +30,6 @@ afterEach(() => {
 async function goOnline(reply: Reply = { body: { status: 'ONLINE', ttl_seconds: 30 } }) {
   const calls = mockFetch(() => reply);
   const hook = renderHook(usePresence, { wrapper });
-  act(() => hook.result.current.setManual(point));
   await act(() => hook.result.current.goOnline());
   return { calls, hook };
 }
@@ -71,5 +72,24 @@ describe('присутність виконавця', () => {
     const { hook } = await goOnline(apiError(422, 'EXECUTOR_NOT_VERIFIED'));
     expect(hook.result.current.online).toBe(false);
     expect(hook.result.current.error).toBe('EXECUTOR_NOT_VERIFIED');
+  });
+
+  it('вихід в офлайн, поки визначаються координати, скасовує вихід на лінію', async () => {
+    const geo = stubGeolocation(point);
+    let answer!: PositionCallback;
+    geo.getCurrentPosition.mockImplementation((ok) => void (answer = ok));
+    const calls = mockFetch(() => ({ body: { status: 'OFFLINE' } }));
+    const hook = renderHook(usePresence, { wrapper });
+
+    let pending!: Promise<void>;
+    act(() => void (pending = hook.result.current.locate()));
+    await act(() => hook.result.current.goOffline());
+    await act(async () => {
+      answer({ coords: { latitude: point.lat, longitude: point.lng } } as GeolocationPosition);
+      await pending;
+    });
+
+    expect(calls.map((c) => c.body)).toEqual([{ status: 'OFFLINE' }]);
+    expect(hook.result.current).toMatchObject({ online: false, busy: false, tracking: false });
   });
 });

@@ -36,7 +36,7 @@ function KeepBothVisible({ target, position }: { target: Point; position: Point 
 }
 
 export function ExecutorOrderMap({ order }: { order: Order }) {
-  const { position, source, useGps, error } = usePresence();
+  const { position, tracking, useGps, error } = usePresence();
   const target = pointOf(order);
 
   if (!target) return <p className="muted">Мапа недоступна: координати замовлення не зберігаються на пристрої.</p>;
@@ -53,7 +53,7 @@ export function ExecutorOrderMap({ order }: { order: Order }) {
           ? `≈ ${formatDistance(Math.round(distanceMeters(position, target) / 10) * 10)} по прямій (точка замовлення з точністю ~100 м)`
           : 'Увімкніть геолокацію, щоб побачити себе на мапі та відстань.'}
       </p>
-      {source !== 'gps' && (
+      {!tracking && (
         <button type="button" className="button button-secondary" onClick={useGps}>
           Відстежувати мою геолокацію
         </button>
