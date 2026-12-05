@@ -11,6 +11,8 @@ export interface SagaStepRow {
   status: SagaStepStatus;
   amount: number;
   idempotency_key: string;
+  /** ID операції в шлюзі; у PENDING HOLD — ID сесії оплати. */
+  gateway_tx_id?: string | null;
   /** Непорожнє в PENDING-кроці означає, що повтор уже передано черзі. */
   error_message?: string | null;
 }
@@ -19,13 +21,15 @@ export type SagaStepHistoryRow = Pick<SagaStepRow, 'order_id' | 'step_type' | 's
   created_at: Date;
 };
 
-const COLUMNS = 'id, order_id, step_type, status, amount, idempotency_key, error_message';
+const COLUMNS = 'id, order_id, step_type, status, amount, idempotency_key, gateway_tx_id, error_message';
 
 export class SagaStepsRepository {
+  /** Повторна вставка того самого кроку (гонка «відповідь API ↔ вебхук») повертає наявний рядок. */
   async insertPending(orderId: string, stepType: SagaStepType, amount: number, db: Queryable): Promise<SagaStepRow> {
     const result = await (db as Pool).query<SagaStepRow>(
       `INSERT INTO saga_steps (order_id, step_type, status, amount, idempotency_key)
        VALUES ($1, $2, 'PENDING', $3, $4)
+       ON CONFLICT (idempotency_key) DO UPDATE SET idempotency_key = EXCLUDED.idempotency_key
        RETURNING ${COLUMNS}`,
       [orderId, stepType, amount, `${orderId}:${stepType}`],
     );
@@ -70,9 +74,28 @@ export class SagaStepsRepository {
     );
   }
 
-  /** Тимчасовий збій: крок лишається PENDING, фіксується тільки причина. */
+  /** Тимчасовий збій: крок лишається PENDING, фіксується тільки причина. Завершений крок не змінюється. */
   async recordError(stepId: string, errorMessage: string, db: Queryable = pool): Promise<void> {
-    await (db as Pool).query(`UPDATE saga_steps SET error_message = $2 WHERE id = $1`, [stepId, errorMessage]);
+    await (db as Pool).query(`UPDATE saga_steps SET error_message = $2 WHERE id = $1 AND status = 'PENDING'`, [
+      stepId,
+      errorMessage,
+    ]);
+  }
+
+  /** Крок чекає на підтвердження шлюзу: запам'ятовується ID сесії. */
+  async setGatewayTx(stepId: string, gatewayTxId: string, db: Queryable = pool): Promise<void> {
+    await (db as Pool).query(`UPDATE saga_steps SET gateway_tx_id = $2 WHERE id = $1 AND status = 'PENDING'`, [
+      stepId,
+      gatewayTxId,
+    ]);
+  }
+
+  /** Шлюз повідомив про відмову вже після прийняття запиту (refund.failed). */
+  async markRejected(stepId: string, errorMessage: string, db: Queryable = pool): Promise<void> {
+    await (db as Pool).query(`UPDATE saga_steps SET status = 'FAILED', error_message = $2 WHERE id = $1`, [
+      stepId,
+      errorMessage,
+    ]);
   }
 
   async compensateHold(orderId: string, db: Queryable = pool): Promise<void> {

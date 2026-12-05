@@ -40,8 +40,10 @@ stateDiagram-v2
 | Поточний стан | Подія / Тригер | Актор | Наступний стан | Дії системи (PostgreSQL / Redis) |
 | :--- | :--- | :--- | :--- | :--- |
 | `–` | Створення доручення | Замовник | `PENDING_PAYMENT` | Запис у `orders`, шифрування адреси в `order_pii`, старт кроку саги `HOLD`. |
-| `PENDING_PAYMENT` | Успішний холд коштів | Payment Gateway | `SEARCHING` | `search_expires_at = NOW() + 15m`, замовлення з'являється у стрічці пошуку (2 км). |
+| `PENDING_PAYMENT` | Успішний холд коштів (відповідь шлюзу або вебхук) | Payment Gateway | `SEARCHING` | `search_expires_at = NOW() + 15m`, замовлення з'являється у стрічці пошуку (2 км). |
 | `PENDING_PAYMENT` | Відмова холду | Payment Gateway | `CANCELLED` | `closed_at = NOW()`, очищення `order_pii.exact_address_enc` (`NULL`). |
+| `PENDING_PAYMENT` | Тайм-аут оплати 30 хв | System | `CANCELLED` | Перевірка стану холду в шлюзі та закриття Checkout Session; `HOLD` → `FAILED`, очищення `order_pii`. |
+| `CANCELLED` | Холд пройшов після скасування | Payment Gateway | `CANCELLED` | Статус не змінюється; `REFUND` знімає холд, у `audit_logs` – `PAYMENT_LATE_HOLD_RELEASED`. |
 | `SEARCHING` | Прийняття замовлення | Виконавець | `ACCEPTED` | Атомарний `UPDATE ... WHERE status = 'SEARCHING'`, дозвіл на розшифрування `order_pii`. |
 | `SEARCHING` | Скасування або тайм-аут 15 хв | Замовник / System | `CANCELLED` | Запуск компенсації `REFUND` (зняття холду), очищення `order_pii`. |
 | `ACCEPTED` | Старт виконання на місці | Виконавець | `IN_PROGRESS` | Фіксація початку робіт в `audit_logs`. |
@@ -61,5 +63,6 @@ stateDiagram-v2
 | Воркер | Інтервал запуску | Умова спрацьовування | Дія |
 | :--- | :--- | :--- | :--- |
 | `SearchTimeoutWorker` | Кожні `15 сек` | `status = 'SEARCHING' AND search_expires_at <= NOW()` | Переводить замовлення у `CANCELLED`, ініціює крок саги `REFUND`, затирає `order_pii`. |
+| `SearchTimeoutWorker` | Кожні `15 сек` | `status = 'PENDING_PAYMENT' AND created_at <= NOW() - 30 хв` | Якщо холд пройшов – `SEARCHING`; інакше `CANCELLED` (ADR_013). |
 | `AutoConfirmWorker` | Кожні `30 сек` | `status = 'PENDING_CONFIRMATION' AND confirm_deadline_at <= NOW()` | Переводить замовлення у `COMPLETED`, запускає `CAPTURE` та `PAYOUT`, затирає `order_pii`. |
 | `StaleExecutorWorker` | Кожні `10 сек` | Відсутній ключ `executor:online:{user_guid}` (TTL 30 сек) у Redis | Видаляє `user_guid` із геоіндексу `geo:executors` (`ZREM`). |

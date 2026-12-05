@@ -7,6 +7,7 @@ import type { OrderCategory } from '../../api/types';
 import { LocationPicker } from '../../components/LocationPicker';
 import { ErrorBanner } from '../../components/ui';
 import { currentPosition, type Point } from '../../geo/presets';
+import { checkout } from '../../lib/checkout';
 import { CATEGORY_LABELS } from '../../lib/labels';
 import { formatMoney, parseHryvnia } from '../../lib/money';
 import { queryKeys } from '../../lib/query-keys';
@@ -53,6 +54,8 @@ export function CreateOrderPage() {
     try {
       const order = await ordersApi.create(input, attempt.current.key);
       void queryClient.invalidateQueries({ queryKey: queryKeys.orders });
+      // Холд на сторінці шлюзу; після оплати Checkout повертає на картку замовлення
+      if (order.status === 'PENDING_PAYMENT' && checkout.redirect(order.payment?.checkout_url)) return;
       navigate(`/customer/orders/${order.id}`, { replace: true });
     } catch (err) {
       if (isRetryable(err)) {

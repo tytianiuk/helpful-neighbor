@@ -23,8 +23,13 @@ process.env.PHONE_HASH_PEPPER = 'test_phone_pepper_string';
 
 process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
 
-process.env.PAYMENT_GATEWAY_URL = 'https://api.sandbox-payments.example.com';
-process.env.PAYMENT_GATEWAY_SECRET = 'test_secret';
+// Задаються явно, щоб значення з локального .env не потрапили в тести (і тести не ходили в мережу)
+process.env.PAYMENT_GATEWAY_MODE = 'mock';
+process.env.PAYMENT_GATEWAY_URL = 'https://api.stripe.com';
+process.env.PAYMENT_GATEWAY_SECRET = '';
+process.env.PAYMENT_WEBHOOK_SECRET = 'whsec_test_secret';
+process.env.PAYMENT_MOCK_HOLD = 'sync';
+process.env.PAYMENT_MOCK_FAIL = '';
 
 // Задаються явно, щоб значення з локального .env не потрапили в тести
 process.env.TELEGRAM_BOT_MODE = 'mock';

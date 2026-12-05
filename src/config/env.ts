@@ -54,9 +54,17 @@ export const envSchema = z.object({
   // Автентифікація Google OAuth 2.0
   GOOGLE_CLIENT_ID: z.string().min(1),
 
-  // Платіжний шлюз
-  PAYMENT_GATEWAY_URL: z.string().url(),
-  PAYMENT_GATEWAY_SECRET: z.string().min(1),
+  // Платіжний шлюз Stripe (ADR_013); порожній секрет = не задано
+  PAYMENT_GATEWAY_MODE: z.enum(['mock', 'sandbox', 'production']).default('mock'),
+  PAYMENT_GATEWAY_URL: z.string().url().default('https://api.stripe.com'),
+  PAYMENT_GATEWAY_SECRET: z.string().default(''),
+  PAYMENT_WEBHOOK_SECRET: z.string().default(''),
+  PAYMENT_MOCK_HOLD: z.enum(['sync', 'async']).default('sync'),
+  PAYMENT_MOCK_FAIL: z
+    .string()
+    .default('')
+    .transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean))
+    .pipe(z.array(z.enum(['hold', 'capture', 'payout', 'refund']))),
 
   // Telegram-бот підтвердження телефону (ADR_009); порожній рядок = не задано
   TELEGRAM_BOT_MODE: z.enum(['mock', 'webhook']).default('mock'),
@@ -76,6 +84,25 @@ export const envSchema = z.object({
   if (config.TELEGRAM_BOT_MODE === 'webhook') {
     requireValue('TELEGRAM_BOT_TOKEN', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
     requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
+  }
+  // Ключ має відповідати режиму: інакше можна випадково списати справжні гроші
+  const mode = config.PAYMENT_GATEWAY_MODE;
+  if (mode !== 'mock') {
+    const kind = mode === 'sandbox' ? 'test' : 'live';
+    if (!new RegExp(`^(sk|rk)_${kind}_`).test(config.PAYMENT_GATEWAY_SECRET)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PAYMENT_GATEWAY_SECRET'],
+        message: `при PAYMENT_GATEWAY_MODE=${mode} потрібен ключ sk_${kind}_...`,
+      });
+    }
+    if (!config.PAYMENT_WEBHOOK_SECRET.startsWith('whsec_')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['PAYMENT_WEBHOOK_SECRET'],
+        message: `при PAYMENT_GATEWAY_MODE=${mode} потрібен whsec_...`,
+      });
+    }
   }
   // Без секрету будь-хто міг би надіслати вигаданий contact і підтвердити чужий номер
   if (config.NODE_ENV === 'production') {

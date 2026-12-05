@@ -68,8 +68,9 @@ describe('PaymentRetryWorker', () => {
     expect(gateway.capture).not.toHaveBeenCalled();
 
     expect(await nextAttempt()).toBe('processed');
-    expect(gateway.capture).toHaveBeenCalledWith(15_000, `${id}:CAPTURE`);
-    expect(gateway.payout).toHaveBeenCalledWith(15_000, `${id}:PAYOUT`);
+    const ref = { orderId: id, holdTxId: `mock_${id}:HOLD` };
+    expect(gateway.capture).toHaveBeenCalledWith(15_000, `${id}:CAPTURE`, ref);
+    expect(gateway.payout).toHaveBeenCalledWith(15_000, `${id}:PAYOUT`, ref);
     expect(await sagaSteps(id)).toEqual({ HOLD: 'SUCCEEDED', CAPTURE: 'SUCCEEDED', PAYOUT: 'SUCCEEDED' });
     expect(await retryAudit(id)).toEqual(['PAYMENT_RETRY_SUCCEEDED']);
     expect(await queued()).toEqual([]);

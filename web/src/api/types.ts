@@ -57,6 +57,12 @@ export interface PrivateDetails {
   customer_phone: string | null;
 }
 
+/** Лише поки холд чекає на оплату (PENDING_PAYMENT, ADR_013). */
+export interface PaymentInfo {
+  checkout_url: string | null;
+  mock: boolean;
+}
+
 export interface Order {
   id: string;
   customer_guid: string;
@@ -71,6 +77,8 @@ export interface Order {
   photo_url: string | null;
   private_details: PrivateDetails | null;
   confirm_deadline_at: string | null;
+  /** Лише замовнику й лише в пам'яті. */
+  payment?: PaymentInfo;
 }
 
 export interface CreateOrderInput {
@@ -88,6 +96,7 @@ export interface CreatedOrder {
   reward_amount: number;
   search_expires_at: string | null;
   created_at: string;
+  payment?: PaymentInfo;
 }
 
 export interface NearbyOrder {

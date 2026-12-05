@@ -186,6 +186,17 @@ export class OrdersRepository {
     return result.rows.map((row) => row.id);
   }
 
+  /** Замовлення, не оплачені за 30 хв (order-fsm.md). */
+  async findStalePaymentIds(limit: number, db: Queryable = pool): Promise<string[]> {
+    const result = await run<{ id: string }>(
+      db,
+      `SELECT id FROM orders WHERE status = 'PENDING_PAYMENT' AND created_at <= NOW() - INTERVAL '30 minutes'
+        ORDER BY created_at LIMIT $1`,
+      [limit],
+    );
+    return result.rows.map((row) => row.id);
+  }
+
   async findExpiredConfirmationIds(limit: number, db: Queryable = pool): Promise<string[]> {
     const result = await run<{ id: string }>(
       db,

@@ -18,7 +18,8 @@ import {
   type ReportContentType,
 } from '../../shared/s3/reports.repository.js';
 import { DisputesRepository, disputesRepository, type DisputeResolution } from '../disputes/disputes.repository.js';
-import { PaymentSagaService, paymentSagaService } from '../payments/payment-saga.service.js';
+import { env } from '../../config/env.js';
+import { PaymentSagaService, paymentSagaService, type Claim } from '../payments/payment-saga.service.js';
 import { SagaStepsRepository, sagaStepsRepository, type SagaStepRow } from '../payments/saga-steps.repository.js';
 import { OrderEvents, orderEvents, type OrderStatusSnapshot } from '../realtime/order-events.js';
 import { UsersRepository, usersRepository } from '../users/users.repository.js';
@@ -47,7 +48,17 @@ export interface CreatedOrderDto {
   reward_amount: number;
   search_expires_at: string | null;
   created_at: string;
+  /** Лише поки холд чекає на оплату (PENDING_PAYMENT). */
+  payment?: PaymentInfoDto;
 }
+
+export interface PaymentInfoDto {
+  checkout_url: string | null;
+  mock: boolean;
+}
+
+/** DUPLICATE — подію вебхука вже оброблено. */
+export type HoldResolution = 'PROCESSED' | 'DUPLICATE';
 
 export interface PrivateDetailsDto {
   exact_address: string | null;
@@ -68,6 +79,8 @@ export interface OrderDto {
   photo_url: string | null;
   private_details: PrivateDetailsDto | null;
   confirm_deadline_at: string | null;
+  /** Лише замовнику в PENDING_PAYMENT. */
+  payment?: PaymentInfoDto;
 }
 
 export interface StatusDto {
@@ -86,6 +99,19 @@ const iso = (date: Date | null): string | null => (date ? date.toISOString() : n
 
 /** Округлення до ~100 м: у стрічку не потрапляє точне місце. */
 const approx = (coordinate: number): number => Math.round(coordinate * 1000) / 1000;
+
+const paymentInfo = (checkoutUrl: string | null): PaymentInfoDto => ({
+  checkout_url: checkoutUrl,
+  mock: env.PAYMENT_GATEWAY_MODE === 'mock',
+});
+
+const createdDto = (order: OrderRow): CreatedOrderDto => ({
+  id: order.id,
+  status: order.status,
+  reward_amount: order.reward_amount,
+  search_expires_at: iso(order.search_expires_at),
+  created_at: order.created_at.toISOString(),
+});
 
 const notFound = () => new AppError('NOT_FOUND', 'Замовлення не знайдено');
 const forbidden = () => new AppError('FORBIDDEN', 'Недостатньо прав для цієї дії');
@@ -203,45 +229,117 @@ export class OrdersService {
   }
 
   private async finishHold(scope: IdempotencyScope, order: OrderRow, hold: SagaStepRow): Promise<CreatedOrderDto> {
-    const outcome = await this.saga.hold(hold);
+    // Вебхук або тайм-аут уже вирішили долю замовлення — шлюз повторно не викликається
+    const outcome = order.status === 'PENDING_PAYMENT' ? await this.saga.hold(hold, order.created_at) : null;
+
+    if (outcome && !outcome.ok) {
+      // Замовник бачить лише 402, тож причина (відмова картки чи помилка інтеграції) потрібна в лозі
+      console.error(`Payment Saga: ${hold.idempotency_key} відхилено: ${outcome.error}`);
+    }
 
     let changed: OrderRow | undefined;
-    const dto = await withTransaction(async (client) => {
-      const to: OrderStatus = outcome.ok ? 'SEARCHING' : 'CANCELLED';
-      const current = await this.orders.findById(order.id, client, true);
-      if (current?.status !== 'PENDING_PAYMENT') {
-        return null; // паралельний повтор уже завершив створення
+    const saved = await withTransaction(async (client) => {
+      const current = (await this.orders.findById(order.id, client, true))!;
+      const record = (await this.idempotency.find(scope.userGuid, scope.key, client))!;
+      if (record.status_code !== null) {
+        return null; // паралельний повтор уже зберіг відповідь
       }
-      const updated = await this.applyTransition(client, order.id, 'PENDING_PAYMENT', to, null);
-      const body: CreatedOrderDto = {
-        id: updated.id,
-        status: updated.status,
-        reward_amount: updated.reward_amount,
-        search_expires_at: iso(updated.search_expires_at),
-        created_at: updated.created_at.toISOString(),
-      };
-      if (outcome.ok) {
-        await this.steps.markSucceeded(hold.id, outcome.gatewayTxId, client);
-      } else {
-        await this.steps.markFailed(hold.id, outcome.error, client);
-      }
-      await this.idempotency.saveResponse(scope, order.id, outcome.ok ? 201 : 402, body, client);
-      changed = updated;
-      return body;
-    });
-    if (changed) {
-      this.events.statusChanged(changed);
-      // Без await: розсилка поблизу не затримує відповідь API
-      if (changed.status === 'SEARCHING') void this.events.newNearbyOrder(changed);
-    }
 
-    if (!dto) {
+      let body = createdDto(current);
+      if (current.status === 'PENDING_PAYMENT' && outcome) {
+        if (outcome.ok && outcome.pending) {
+          await this.steps.setGatewayTx(hold.id, outcome.gatewayTxId, client);
+          body = { ...body, payment: paymentInfo(outcome.pending.checkoutUrl) };
+        } else {
+          const to: OrderStatus = outcome.ok ? 'SEARCHING' : 'CANCELLED';
+          changed = await this.applyTransition(client, order.id, 'PENDING_PAYMENT', to, null);
+          body = createdDto(changed);
+          if (outcome.ok) await this.steps.markSucceeded(hold.id, outcome.gatewayTxId, client);
+          else await this.steps.markFailed(hold.id, outcome.error, client);
+        }
+      }
+      const statusCode = body.status === 'CANCELLED' ? 402 : 201;
+      await this.idempotency.saveResponse(scope, order.id, statusCode, body, client);
+      return { statusCode, body };
+    });
+    if (changed) this.announce(changed);
+
+    if (!saved) {
       return this.replayCreate(scope, (await this.idempotency.find(scope.userGuid, scope.key))!);
     }
-    if (!outcome.ok) {
+    if (saved.statusCode === 402) {
       throw new AppError('PAYMENT_HOLD_FAILED', HOLD_FAILED_MESSAGE, { order_id: order.id });
     }
-    return dto;
+    return saved.body;
+  }
+
+  // ─── Асинхронне підтвердження HOLD (вебхук, тайм-аут оплати; ADR_013) ───
+
+  /** PENDING_PAYMENT → SEARCHING. Холд, що пройшов після скасування, одразу повертається. */
+  async confirmHold(orderId: string, gatewayTxId: string, claim?: Claim): Promise<HoldResolution> {
+    let changed: OrderRow | undefined;
+    let cancelled = false;
+    const result = await withTransaction(async (client): Promise<HoldResolution> => {
+      const fresh = !claim || (await claim(client));
+      const order = await this.lockOrder(orderId, client);
+      cancelled = order.status === 'CANCELLED';
+      if (!fresh) return 'DUPLICATE';
+
+      const hold = await this.steps.find(orderId, 'HOLD', client);
+      if (!hold) return 'PROCESSED';
+      if (order.status === 'PENDING_PAYMENT') {
+        changed = await this.applyTransition(client, orderId, order.status, 'SEARCHING', null);
+        await this.steps.markSucceeded(hold.id, gatewayTxId, client);
+      } else if (cancelled && (hold.status === 'PENDING' || hold.status === 'FAILED')) {
+        await this.steps.markSucceeded(hold.id, gatewayTxId, client);
+        await this.steps.insertPending(orderId, 'REFUND', order.reward_amount, client);
+        await this.orders.insertAudit(orderId, null, 'PAYMENT_LATE_HOLD_RELEASED', {}, client);
+      }
+      return 'PROCESSED';
+    });
+    if (changed) this.announce(changed);
+    // Ідемпотентно, тому й для дубліката: збій після коміту не лишає кошти заблокованими
+    if (cancelled) await this.saga.settleRefund(orderId);
+    return result;
+  }
+
+  /** PENDING_PAYMENT → CANCELLED; в інших станах нічого не змінює. */
+  async failHold(orderId: string, reason: string, claim?: Claim): Promise<HoldResolution> {
+    let changed: OrderRow | undefined;
+    const result = await withTransaction(async (client): Promise<HoldResolution> => {
+      if (claim && !(await claim(client))) return 'DUPLICATE';
+      const order = await this.lockOrder(orderId, client);
+      if (order.status !== 'PENDING_PAYMENT') return 'PROCESSED';
+      changed = await this.applyTransition(client, orderId, order.status, 'CANCELLED', null);
+      const hold = await this.steps.find(orderId, 'HOLD', client);
+      if (hold) await this.steps.markFailed(hold.id, reason, client);
+      return 'PROCESSED';
+    });
+    if (changed) this.announce(changed);
+    return result;
+  }
+
+  /** Тайм-аут оплати. Спершу стан у шлюзі: оплачений холд підтверджується, а не скасовується. */
+  async expirePayment(orderId: string): Promise<boolean> {
+    const order = await this.orders.findById(orderId);
+    if (order?.status !== 'PENDING_PAYMENT') return false;
+    const hold = await this.steps.find(orderId, 'HOLD');
+    if (hold?.gateway_tx_id) {
+      const state = await this.saga.holdState(hold.gateway_tx_id);
+      if (state.state === 'held') {
+        await this.confirmHold(orderId, state.gatewayTxId);
+        return true;
+      }
+      if (state.state === 'open') await this.saga.expireHold(hold);
+    }
+    await this.failHold(orderId, 'Тайм-аут оплати');
+    return true;
+  }
+
+  private announce(order: OrderRow): void {
+    this.events.statusChanged(order);
+    // Без await: розсилка поблизу не затримує відповідь API
+    if (order.status === 'SEARCHING') void this.events.newNearbyOrder(order);
   }
 
   // ─── Переходи виконавця ───
@@ -509,7 +607,23 @@ export class OrdersService {
         ? await this.reports.presignGet(this.photoKey(order.status, order.photo_s3_key))
         : null,
       private_details: await this.privateDetails(order, userGuid),
+      ...(order.status === 'PENDING_PAYMENT' && order.customer_guid === userGuid
+        ? { payment: await this.pendingPayment(order.id) }
+        : {}),
     };
+  }
+
+  /** Посилання на оплату не зберігається в orders: воно читається з сесії шлюзу. */
+  private async pendingPayment(orderId: string): Promise<PaymentInfoDto> {
+    const hold = await this.steps.find(orderId, 'HOLD');
+    if (!hold?.gateway_tx_id) return paymentInfo(null);
+    try {
+      const state = await this.saga.holdState(hold.gateway_tx_id);
+      return paymentInfo(state.state === 'open' ? state.checkoutUrl : null);
+    } catch (err) {
+      console.error(`Не вдалося отримати сесію оплати замовлення ${orderId}:`, err);
+      return paymentInfo(null);
+    }
   }
 
   async list(userGuid: string, filter: { role?: 'customer' | 'executor'; status?: 'active' | 'history' }) {

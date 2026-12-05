@@ -2,7 +2,7 @@
 
 Гіперлокальна платформа мікродоручень (вигул тварин, доставка продуктів, дрібна побутова допомога) у радіусі **2 км**. Проєкт реалізується за підходом **Architecture & Specs as Code**.
 
-**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram у mock-режимі) та PWA-клієнт у [`web/`](web/).
+**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram у mock-режимі, платіжний шлюз Stripe з офлайн-режимом `mock`) та PWA-клієнт у [`web/`](web/).
 
 ## Технологічний стек
 
@@ -27,7 +27,7 @@ src/
 │   ├── auth/      # Google OAuth 2.0, сесії
 │   ├── users/     # Профіль, PII, Telegram-верифікація, GDPR-видалення
 │   ├── orders/    # FSM, замовлення, присутність виконавця, пошук поблизу
-│   ├── payments/  # Payment Saga, черга повторів, заглушка шлюзу
+│   ├── payments/  # Payment Saga, черга повторів, адаптер Stripe/mock, вебхуки
 │   ├── disputes/  # Спори
 │   └── realtime/  # WebSocket /ws/v1
 └── workers/       # SearchTimeout, AutoConfirm, PaymentRetry, StaleExecutor
@@ -37,7 +37,7 @@ web/               # PWA-клієнт (окремий npm-пакет)
 
 Ключові сценарії: замовлення проходить FSM `PENDING_PAYMENT → SEARCHING → ACCEPTED → IN_PROGRESS → PENDING_CONFIRMATION → COMPLETED` (або `CANCELLED` / `DISPUTED`); кошти блокуються, списуються та повертаються через Payment Saga.
 
-**Ще не реалізовано:** реальний платіжний адаптер (є заглушка, яка в `production` відмовляє), підключення справжнього Telegram-бота (є HTTP-клієнт `sendMessage`, але бот і `setWebhook` не налаштовані), геосервіс.
+**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється, у `production` відхиляється), підключення справжнього Telegram-бота (є HTTP-клієнт `sendMessage`, але бот і `setWebhook` не налаштовані), геосервіс.
 
 ## Швидкий старт
 
@@ -112,6 +112,37 @@ curl -X POST http://localhost:3000/api/v1/webhooks/telegram -H "Content-Type: ap
 UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 ```
 
+## Платежі (ADR_013)
+
+| Режим `PAYMENT_GATEWAY_MODE` | Гроші | Що потрібно | Як підтверджується холд |
+| :--- | :--- | :--- | :--- |
+| `mock` (типовий) | немає | нічого | одразу (`PAYMENT_MOCK_HOLD=sync`) або кнопкою (`async`) |
+| `sandbox` | тестові | безкоштовний акаунт Stripe, Test Mode | Stripe Checkout + вебхук |
+| `production` | справжні | бойовий акаунт Stripe | Stripe Checkout + вебхук |
+
+`PAYOUT` у `mock` і `sandbox` симулюється (`gateway_tx_id = sim_po_…`), у `production` відхиляється: виплати потребують Stripe Connect.
+
+### Mock
+
+Типовий режим: `POST /orders` одразу дає `SEARCHING`.
+
+* `PAYMENT_MOCK_HOLD=async` – замовлення чекає в `PENDING_PAYMENT`; на картці замовника в dev-клієнті є кнопки «Оплатити (mock)» та «Відхилити» (або `POST /api/v1/orders/{id}/mock-payment` з `{"outcome":"succeeded"}`).
+* `PAYMENT_MOCK_FAIL=hold` – відмова картки (`402`). `PAYMENT_MOCK_FAIL=capture` / `payout` / `refund` – крок потрапляє в `queue:payment_retries`; приберіть значення й перезапустіть сервер, щоб `PaymentRetryWorker` довершив його.
+
+### Sandbox (Stripe Test Mode)
+
+1. Зареєструйтесь на `dashboard.stripe.com` (активація бізнесу для Test Mode не потрібна) і візьміть **Secret key** (`sk_test_…`).
+2. Встановіть Stripe CLI та перенаправте вебхуки на локальний сервер; команда виведе `whsec_…`:
+   ```bash
+   stripe login
+   stripe listen --forward-to localhost:3000/api/v1/webhooks/payments \
+     --events payment_intent.amount_capturable_updated,checkout.session.expired,payment_intent.succeeded,payment_intent.canceled,charge.refunded,refund.failed
+   ```
+3. У `.env` задайте `PAYMENT_GATEWAY_MODE=sandbox`, `PAYMENT_GATEWAY_URL=https://api.stripe.com`, `PAYMENT_GATEWAY_SECRET=sk_test_…`, `PAYMENT_WEBHOOK_SECRET=whsec_…` та перезапустіть бекенд. `APP_URL` – адреса клієнта, на яку повертає Checkout.
+4. Картки: `4242 4242 4242 4242` – успіх, `4000 0000 0000 0002` – відмова (будь-які майбутній строк і CVC).
+
+Сума в UAH має бути не меншою за мінімум Stripe (близько 0,50 USD, беріть від 25 грн). Для розгорнутого сервера вебхук `https://<домен>/api/v1/webhooks/payments` з тими самими подіями додається в Dashboard. Без доставки вебхуків оплачене замовлення перейде в `SEARCHING` лише при перевірці тайм-ауту оплати (30 хв).
+
 ## Основні змінні середовища
 
 Повний шаблон: [`.env.example`](.env.example).
@@ -133,15 +164,18 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 | `TELEGRAM_BOT_USERNAME` | Ім'я бота для посилання | `neighbor_helper_bot` |
 | `TELEGRAM_BOT_TOKEN` | Токен Bot API; обов'язковий у `webhook` | порожньо |
 | `TELEGRAM_WEBHOOK_SECRET` | Секрет вебхука; обов'язковий у `webhook` та `production` | порожньо |
-| `PAYMENT_GATEWAY_URL`, `PAYMENT_GATEWAY_SECRET` | Обов'язкові, але заглушка їх не використовує | приклад |
+| `PAYMENT_GATEWAY_MODE` | `mock`, `sandbox` або `production` | `mock` |
+| `PAYMENT_GATEWAY_URL`, `PAYMENT_GATEWAY_SECRET` | API Stripe та secret key | `https://api.stripe.com`, порожньо |
+| `PAYMENT_WEBHOOK_SECRET` | Signing secret вебхука | порожньо |
+| `PAYMENT_MOCK_HOLD`, `PAYMENT_MOCK_FAIL` | Поведінка `mock`-режиму | `sync`, порожньо |
 
 Значення секретів із шаблону придатні лише для локальної розробки.
 
 ## Правила для ШІ-асистентів та розробників
 
-1. Перед генерацією схеми БД, API або бізнес-логіки обов'язково прочитай [`spec/nfr.md`](spec/nfr.md), [`spec/architecture-c4.md`](spec/architecture-c4.md) та відповідні ADR із [`spec/adr/`](spec/adr/) (`ADR_001`–`ADR_012`).
+1. Перед генерацією схеми БД, API або бізнес-логіки обов'язково прочитай [`spec/nfr.md`](spec/nfr.md), [`spec/architecture-c4.md`](spec/architecture-c4.md) та відповідні ADR із [`spec/adr/`](spec/adr/) (`ADR_001`–`ADR_013`).
 2. Дотримуйся принципу **еволюційного моноліту**: не додавай мікросервіси, брокери повідомлень або додаткові СУБД, якщо навантаження не перевищує поріг масштабування з `spec/nfr.md`.
-3. Будь-які зміни в стеку, протоколах або структурі зберігання даних фіксуй новим ADR у `spec/adr/` (`ADR_013_...` і далі).
+3. Будь-які зміни в стеку, протоколах або структурі зберігання даних фіксуй новим ADR у `spec/adr/` (`ADR_014_...` і далі).
 
 Детальні інструкції для ШІ-розробника: [`CLAUDE.md`](CLAUDE.md).
 
@@ -174,3 +208,4 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 | [ADR_010](spec/adr/ADR_010_Idempotency.md) | `Idempotency-Key` |
 | [ADR_011](spec/adr/ADR_011_Realtime_WebSocket.md) | WebSocket `/ws/v1` |
 | [ADR_012](spec/adr/ADR_012_API_Protocol.md) | REST + JSON |
+| [ADR_013](spec/adr/ADR_013_Payment_Gateway.md) | Stripe: режими, вебхуки, симульований `PAYOUT` |

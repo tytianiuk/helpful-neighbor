@@ -242,6 +242,10 @@ CREATE TABLE idempotency_keys (
 
 ---
 
+Системні записи `idempotency_keys` із `user_guid = 00000000-0000-0000-0000-000000000000` – оброблені вебхуки платіжного шлюзу (`idem_key = SHA-256(event.id)`, ADR_013). Для `saga_steps.gateway_tx_id` кроку `HOLD`: до підтвердження – ID Checkout Session, після – ID PaymentIntent.
+
+---
+
 ## 4. Механізм видалення даних (GDPR) та захисту PII
 
 1. Під час виконання замовлення сервіс розшифровує `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника для іншої особи лише тоді, коли `orders.status` перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION` і запит робить призначений `executor_guid`. Винятки: власник отримує власні дані (`GET /me`, `GET /me/export`); модератор-неучасник бачить контакти сторін та адресу, поки замовлення в `DISPUTED` (`audit_logs.action = 'DISPUTE_CONTACTS_VIEWED'`). Експорт фіксується як `PERSONAL_DATA_EXPORTED`.

@@ -92,7 +92,7 @@ flowchart TB
     end
 
     oauth["<b>OAuth</b><br/><small>Google ID Token</small>"]
-    payment["<b>Платіжний шлюз</b><br/><small>Зараз локальна заглушка</small>"]
+    payment["<b>Платіжний шлюз</b><br/><small>Stripe (mock / sandbox / production)</small>"]
     telegram["<b>Telegram Bot API</b><br/><small>Зараз mock-клієнт</small>"]
 
     telegram -->|"Вебхук /webhooks/telegram"| api
@@ -112,6 +112,7 @@ flowchart TB
     workers <-->|"SQL / ACID"| postgres
     api -->|"Перевірка токена"| oauth
     api -->|"HOLD, CAPTURE, PAYOUT, REFUND"| payment
+    payment -->|"Вебхуки"| api
     workers -->|"Повтори та тайм-аути"| payment
 
     style System fill:none,stroke:#666666,stroke-dasharray: 5 5

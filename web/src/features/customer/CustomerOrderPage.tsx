@@ -3,6 +3,7 @@ import { Countdown, ErrorBanner, Notice } from '../../components/ui';
 import { useOrder, useOrderActions } from '../orders/hooks';
 import { OrderSummary } from '../orders/OrderList';
 import { CustomerActions } from './CustomerActions';
+import { PaymentPanel } from './PaymentPanel';
 
 export function CustomerOrderPage() {
   const { id = '' } = useParams();
@@ -18,6 +19,7 @@ export function CustomerOrderPage() {
         <>
           <OrderSummary order={order} />
           {stale && <Notice>Немає зв'язку: показано збережений стан.</Notice>}
+          {order.status === 'PENDING_PAYMENT' && <PaymentPanel order={order} />}
           {order.status === 'PENDING_CONFIRMATION' && order.confirm_deadline_at && (
             <Countdown until={order.confirm_deadline_at} label="Автопідтвердження через" />
           )}

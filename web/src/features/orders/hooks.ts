@@ -20,8 +20,8 @@ export function useOrder(id: string) {
       await saveSnapshot(userGuid, order);
       return order;
     },
-    // photo_url — тимчасове посилання на 5 хв
-    refetchInterval: 4 * 60_000,
+    // photo_url — тимчасове посилання на 5 хв; оплату опитуємо частіше на випадок пропущеної WS-події
+    refetchInterval: (state) => (state.state.data?.status === 'PENDING_PAYMENT' ? 5_000 : 4 * 60_000),
   });
   const [snapshot, setSnapshot] = useState<Order | null>(null);
   const offline = query.error instanceof NetworkError;

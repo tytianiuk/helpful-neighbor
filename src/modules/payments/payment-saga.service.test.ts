@@ -50,7 +50,7 @@ describe('PaymentSagaService', () => {
   describe('HOLD', () => {
     it('успіх: передає суму та детермінований ключ', async () => {
       await expect(saga.hold(step('HOLD'))).resolves.toEqual({ ok: true, gatewayTxId: 'tx' });
-      expect(gateway.hold).toHaveBeenCalledWith(15_000, `${ORDER}:HOLD`);
+      expect(gateway.hold).toHaveBeenCalledWith(15_000, `${ORDER}:HOLD`, { orderId: ORDER, holdTxId: null });
     });
 
     it('відмова шлюзу повертається як результат', async () => {
@@ -72,8 +72,8 @@ describe('PaymentSagaService', () => {
     it('успіх обох кроків', async () => {
       await saga.settleCompletion(ORDER);
 
-      expect(gateway.capture).toHaveBeenCalledWith(15_000, `${ORDER}:CAPTURE`);
-      expect(gateway.payout).toHaveBeenCalledWith(15_000, `${ORDER}:PAYOUT`);
+      expect(gateway.capture).toHaveBeenCalledWith(15_000, `${ORDER}:CAPTURE`, expect.anything());
+      expect(gateway.payout).toHaveBeenCalledWith(15_000, `${ORDER}:PAYOUT`, expect.anything());
       expect(steps.markSucceeded).toHaveBeenCalledTimes(2);
       expect(queue.push).not.toHaveBeenCalled();
     });
@@ -126,7 +126,7 @@ describe('PaymentSagaService', () => {
     it('успіх: REFUND = SUCCEEDED, HOLD = COMPENSATED', async () => {
       await saga.settleRefund(ORDER);
 
-      expect(gateway.refund).toHaveBeenCalledWith(15_000, `${ORDER}:REFUND`);
+      expect(gateway.refund).toHaveBeenCalledWith(15_000, `${ORDER}:REFUND`, expect.anything());
       expect(steps.markSucceeded).toHaveBeenCalledWith('step-REFUND', 'tx', expect.anything());
       expect(steps.compensateHold).toHaveBeenCalledWith(ORDER, expect.anything());
     });
@@ -157,8 +157,8 @@ describe('PaymentSagaService', () => {
     it('успішний CAPTURE: аудит і одразу PAYOUT з тими самими ключами', async () => {
       await saga.retry('step-CAPTURE', 1);
 
-      expect(gateway.capture).toHaveBeenCalledWith(15_000, `${ORDER}:CAPTURE`);
-      expect(gateway.payout).toHaveBeenCalledWith(15_000, `${ORDER}:PAYOUT`);
+      expect(gateway.capture).toHaveBeenCalledWith(15_000, `${ORDER}:CAPTURE`, expect.anything());
+      expect(gateway.payout).toHaveBeenCalledWith(15_000, `${ORDER}:PAYOUT`, expect.anything());
       expect(audit.insertAudit).toHaveBeenCalledWith(
         ORDER,
         null,

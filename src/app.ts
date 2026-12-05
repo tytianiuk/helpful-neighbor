@@ -7,6 +7,7 @@ import { authRoutes } from './modules/auth/auth.routes.js';
 import { disputesRoutes } from './modules/disputes/disputes.routes.js';
 import { executorRoutes } from './modules/orders/executor.routes.js';
 import { ordersRoutes } from './modules/orders/orders.routes.js';
+import { mockPaymentEnabled, mockPaymentRoutes, paymentWebhookRoutes } from './modules/payments/payment-webhook.routes.js';
 import { realtimeRoutes } from './modules/realtime/realtime.routes.js';
 import { redactUrlToken } from './modules/realtime/redact-url.js';
 import { telegramRoutes } from './modules/users/telegram.routes.js';
@@ -95,6 +96,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(executorRoutes, { prefix: '/api/v1' });
   await app.register(ordersRoutes, { prefix: '/api/v1' });
   await app.register(disputesRoutes, { prefix: '/api/v1' });
+  await app.register(paymentWebhookRoutes, { prefix: '/api/v1' });
+  if (mockPaymentEnabled()) await app.register(mockPaymentRoutes, { prefix: '/api/v1' });
   await app.register(realtimeRoutes); // /ws/v1 — без префікса /api
 
   return app;

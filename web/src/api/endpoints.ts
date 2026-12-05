@@ -46,6 +46,9 @@ export const ordersApi = {
   list: (role: 'customer' | 'executor', status: 'active' | 'history') =>
     request<{ items: Order[] }>('GET', `/orders?role=${role}&status=${status}`),
   get: (id: string) => request<Order>('GET', `/orders/${id}`),
+  /** Лише для PAYMENT_GATEWAY_MODE=mock: імітація сторінки оплати. */
+  mockPayment: (id: string, outcome: 'succeeded' | 'failed') =>
+    request<{ id: string; status: Order['status'] }>('POST', `/orders/${id}/mock-payment`, { body: { outcome } }),
   nearby: (lat: number, lng: number) =>
     request<{ items: NearbyOrder[] }>('GET', `/orders/nearby?lat=${lat}&lng=${lng}&radius=2000`),
 

@@ -274,7 +274,7 @@ HTTP-фолбек для оновлення GPS-координат (основн
     "approx_lng": 30.5210
   }
   ```
-* **Відповідь (`201 Created`):**
+* **Відповідь (`201 Created`), холд підтверджено синхронно** (`mock` + `PAYMENT_MOCK_HOLD=sync`):
   ```json
   {
     "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
@@ -284,6 +284,18 @@ HTTP-фолбек для оновлення GPS-координат (основн
     "created_at": "2026-12-02T01:00:00Z"
   }
   ```
+* **Відповідь (`201 Created`), холд чекає на оплату** (`sandbox`, `production`, `mock` + `async`; ADR_013):
+  ```json
+  {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "status": "PENDING_PAYMENT",
+    "reward_amount": 15000,
+    "search_expires_at": null,
+    "created_at": "2026-12-02T01:00:00Z",
+    "payment": { "checkout_url": "https://checkout.stripe.com/c/pay/cs_test_...", "mock": false }
+  }
+  ```
+  Клієнт перенаправляє замовника на `checkout_url`; у `mock` він `null`, а `mock = true`. Статус `SEARCHING` настає за вебхуком шлюзу (подія `ORDER_STATUS_CHANGED`). Без оплати за `30 хв` замовлення переходить у `CANCELLED`. Відмова шлюзу під час створення сесії – `402 PAYMENT_HOLD_FAILED`. Повтор із тим самим `Idempotency-Key` повертає ту саму збережену відповідь, тож актуальний статус читається через `GET /orders/{id}`.
 
 #### `GET /api/v1/orders`
 Повертає список замовлень, у яких користувач є замовником або виконавцем. Кожен елемент – об'єкт замовлення (див. нижче) без `private_details` і `photo_url`.
@@ -292,6 +304,8 @@ HTTP-фолбек для оновлення GPS-координат (основн
 
 #### `GET /api/v1/orders/{id}`
 Детальна картка замовлення. Поле `private_details` (`exact_address`, `customer_phone`) розшифровується і передається лише призначеному виконавцю, коли замовлення перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`.
+
+Поле `payment` (`{ "checkout_url": string | null, "mock": boolean }`) є **лише** у відповіді замовнику, поки замовлення в `PENDING_PAYMENT`. `checkout_url = null`, якщо сесія вже недоступна або шлюз не відповів.
 
 Поля `approx_lat`, `approx_lng` – координати точки замовлення, округлені до 3 знаків (~100 м), ті самі, що й у `GET /orders/nearby`. Вони входять в об'єкт замовлення (також у відповіді `accept` та елементи списку) і доступні лише учасникам замовлення. Повтор запиту з `Idempotency-Key`, збереженого до появи цих полів, повертає відповідь без них.
 * **Відповідь (`200 OK`):**
@@ -359,6 +373,34 @@ HTTP-фолбек для оновлення GPS-координат (основн
 Скасування доручення до початку робіт (`SEARCHING` або `ACCEPTED` → `CANCELLED`). Запускає компенсуючий крок саги `REFUND` та очищує `order_pii`.
 * **Заголовки:** `Idempotency-Key: <uuid>`
 * **Відповідь (`200 OK`):** `{ "id": "...", "status": "CANCELLED" }`
+
+#### `POST /api/v1/orders/{id}/mock-payment`
+Імітація сторінки оплати. Маршрут існує **лише** при `PAYMENT_GATEWAY_MODE=mock` поза `production`. Доступний замовнику цього замовлення (інакше `403`). Формує підписану подію шлюзу й обробляє її тим самим шляхом, що й вебхук.
+* **Запит:** `{ "outcome": "succeeded" }` або `{ "outcome": "failed" }`
+* **Відповідь (`200 OK`):** `{ "id": "...", "status": "SEARCHING" }` (або `CANCELLED`)
+* `409 INVALID_STATE_TRANSITION`, якщо замовлення вже не в `PENDING_PAYMENT`.
+
+#### `POST /api/v1/webhooks/payments`
+Події платіжного шлюзу (ADR_013). Сесії немає; джерело підтверджується заголовком `Stripe-Signature: t=<unix>,v1=<hex>`, де `v1 = HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, "<t>.<сире тіло>")`, допуск `t` ±5 хв. Невірний, прострочений або відсутній підпис – `401 UNAUTHORIZED`.
+* **Запит** (формат Event Stripe, використовуються лише ці поля):
+  ```json
+  {
+    "id": "evt_1Q...",
+    "type": "payment_intent.amount_capturable_updated",
+    "livemode": false,
+    "data": {
+      "object": {
+        "id": "pi_3Q...",
+        "amount": 15000,
+        "currency": "uah",
+        "metadata": { "order_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890" }
+      }
+    }
+  }
+  ```
+* **Типи:** `payment_intent.amount_capturable_updated`, `checkout.session.expired`, `payment_intent.succeeded`, `payment_intent.canceled`, `charge.refunded`, `refund.failed`.
+* **Відповідь (`200 OK`):** `{ "received": true }`, зокрема для дублікатів і непідтримуваних подій. У `mock`-режимі додається `result`: `PROCESSED`, `DUPLICATE` або `IGNORED`.
+* Тимчасовий збій – `500`, шлюз повторює доставку.
 
 ---
 
