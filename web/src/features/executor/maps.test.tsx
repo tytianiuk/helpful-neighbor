@@ -94,11 +94,11 @@ describe('мапа стрічки виконавця', () => {
     expect(card('Вигуляти пса').getAttribute('aria-current')).toBe('true');
   });
 
-  it('офлайн: лише власна позиція, стрічка не запитується; мапу можна сховати', () => {
+  it('офлайн: лише власна позиція, стрічка не запитується; мапу можна сховати', async () => {
     presence.online = false;
     const calls = renderPage([nearby('o1', 'Купити хліб', 50.451)]);
 
-    expect(screen.getByRole('button', { name: 'Виконавець' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Виконавець' })).toBeTruthy();
     expect(markers()).toHaveLength(0);
     expect(calls.some((c) => c.path.startsWith('/orders/nearby'))).toBe(false);
 

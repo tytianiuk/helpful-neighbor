@@ -1,5 +1,6 @@
 import { Link, useParams } from 'react-router-dom';
 import { Countdown, ErrorBanner, Notice } from '../../components/ui';
+import { DisputeCard } from '../orders/DisputeCard';
 import { useOrder, useOrderActions } from '../orders/hooks';
 import { OrderSummary } from '../orders/OrderList';
 import { CustomerActions } from './CustomerActions';
@@ -29,6 +30,7 @@ export function CustomerOrderPage() {
               <figcaption className="muted">Фотозвіт виконавця</figcaption>
             </figure>
           )}
+          {order.dispute_id && <DisputeCard disputeId={order.dispute_id} />}
           <Notice>{actions.notice}</Notice>
           <ErrorBanner error={actions.error} />
           <CustomerActions

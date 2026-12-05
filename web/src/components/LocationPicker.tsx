@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { lazy, useState } from 'react';
 import { isValidPoint, KYIV_PRESETS, type Point } from '../geo/presets';
-import { MapPicker } from './map/MapPicker';
+import { MapSlot } from './map/MapSlot';
+
+const MapPicker = lazy(() => import('./map/MapPicker').then((m) => ({ default: m.MapPicker })));
 
 /** Координати: мапа, пресет Києва, геолокація пристрою або ручне введення. */
 export function LocationPicker(props: {
@@ -21,7 +23,9 @@ export function LocationPicker(props: {
       <legend>Точка на мапі</legend>
       {props.withMap !== false && (
         <>
-          <MapPicker value={props.value} onSelect={props.onSelect} />
+          <MapSlot>
+            <MapPicker value={props.value} onSelect={props.onSelect} />
+          </MapSlot>
           <p className="muted">Торкніться мапи або перетягніть маркер.</p>
         </>
       )}

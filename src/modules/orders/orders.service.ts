@@ -83,6 +83,12 @@ export interface OrderDto {
   payment?: PaymentInfoDto;
 }
 
+/** GET /orders/:id. */
+export interface OrderDetailsDto extends OrderDto {
+  /** Відкритий або вирішений спір замовлення. */
+  dispute_id: string | null;
+}
+
 export interface StatusDto {
   id: string;
   status: OrderStatus;
@@ -596,7 +602,7 @@ export class OrdersService {
 
   // ─── Читання ───
 
-  async getById(userGuid: string, orderId: string): Promise<OrderDto> {
+  async getById(userGuid: string, orderId: string): Promise<OrderDetailsDto> {
     await this.requireActiveUser(userGuid);
     const order = await this.orders.findById(orderId);
     if (!order) throw notFound();
@@ -607,6 +613,7 @@ export class OrdersService {
         ? await this.reports.presignGet(this.photoKey(order.status, order.photo_s3_key))
         : null,
       private_details: await this.privateDetails(order, userGuid),
+      dispute_id: await this.disputes.findIdByOrderId(order.id),
       ...(order.status === 'PENDING_PAYMENT' && order.customer_guid === userGuid
         ? { payment: await this.pendingPayment(order.id) }
         : {}),

@@ -35,6 +35,12 @@ export class DisputesRepository {
     return result.rows[0] ?? null;
   }
 
+  /** Спір на замовлення щонайбільше один (disputes.order_id UNIQUE). */
+  async findIdByOrderId(orderId: string, db: Queryable = pool): Promise<string | null> {
+    const result = await (db as Pool).query<{ id: string }>('SELECT id FROM disputes WHERE order_id = $1', [orderId]);
+    return result.rows[0]?.id ?? null;
+  }
+
   async listOpen(db: Queryable = pool): Promise<DisputeDetailsRow[]> {
     const result = await (db as Pool).query<DisputeDetailsRow>(
       `${SELECT_DETAILS} WHERE d.resolved_at IS NULL ORDER BY d.created_at LIMIT 100`,

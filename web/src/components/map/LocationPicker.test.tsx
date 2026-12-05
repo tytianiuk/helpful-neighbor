@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Point } from '../../geo/presets';
@@ -19,6 +19,12 @@ function Picker() {
 
 const marker = () => screen.queryByRole('button', { name: 'Точка замовлення' });
 
+/** Мапа вантажиться лінивим чанком. */
+async function renderPicker() {
+  render(<Picker />);
+  await screen.findByTestId('map');
+}
+
 beforeEach(() => {
   resetMap();
   onSelect.mockClear();
@@ -29,8 +35,8 @@ afterEach(() => {
 });
 
 describe('вибір точки на мапі', () => {
-  it('клік ставить маркер, перетягування переносить; вид не смикається', () => {
-    render(<Picker />);
+  it('клік ставить маркер, перетягування переносить; вид не смикається', async () => {
+    await renderPicker();
     expect(marker()).toBeNull();
 
     act(() => void clickMap(50.45, 30.52));
@@ -43,14 +49,14 @@ describe('вибір точки на мапі', () => {
     expect(fakeMap.flyTo).not.toHaveBeenCalled();
   });
 
-  it('координати поза межами бекенду ігноруються', () => {
-    render(<Picker />);
+  it('координати поза межами бекенду ігноруються', async () => {
+    await renderPicker();
     act(() => void clickMap(89, 30));
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it('пресет і «Моя геолокація» перелітають на нову точку, зокрема повторно', () => {
-    render(<Picker />);
+  it('пресет і «Моя геолокація» перелітають на нову точку, зокрема повторно', async () => {
+    await renderPicker();
     fireEvent.change(screen.getByLabelText('Район Києва'), { target: { value: 'kpi' } });
     expect(fakeMap.flyTo).toHaveBeenLastCalledWith([50.4488, 30.4572], 16);
 
@@ -69,13 +75,13 @@ describe('вибір точки на мапі', () => {
           ok({ coords: { latitude: 50.5, longitude: 30.6 } } as GeolocationPosition),
       },
     });
-    await act(async () => void render(<Picker />));
-    expect(fakeMap.setView).toHaveBeenCalledWith([50.5, 30.6], 16);
+    await renderPicker();
+    await waitFor(() => expect(fakeMap.setView).toHaveBeenCalledWith([50.5, 30.6], 16));
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it('без тайлів показує пояснення, а вибір точки працює', () => {
-    render(<Picker />);
+  it('без тайлів показує пояснення, а вибір точки працює', async () => {
+    await renderPicker();
     act(() => void failTile());
     expect(screen.getByText('Зображення мапи недоступне без мережі.')).toBeTruthy();
     act(() => void clickMap(50.45, 30.52));

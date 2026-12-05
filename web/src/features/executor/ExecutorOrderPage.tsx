@@ -1,10 +1,14 @@
+import { lazy } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type { OrderStatus } from '../../api/types';
+import { MapSlot } from '../../components/map/MapSlot';
 import { Countdown, ErrorBanner, Notice } from '../../components/ui';
+import { DisputeCard } from '../orders/DisputeCard';
 import { useOrder, useOrderActions } from '../orders/hooks';
 import { OrderSummary } from '../orders/OrderList';
 import { ExecutorActions } from './ExecutorActions';
-import { ExecutorOrderMap } from './ExecutorOrderMap';
+
+const ExecutorOrderMap = lazy(() => import('./ExecutorOrderMap').then((m) => ({ default: m.ExecutorOrderMap })));
 
 // Ті самі стани, у яких виконавець бачить адресу
 const MAP_STATUSES: OrderStatus[] = ['ACCEPTED', 'IN_PROGRESS', 'PENDING_CONFIRMATION'];
@@ -35,11 +39,16 @@ export function ExecutorOrderPage() {
               </dd>
             </dl>
           )}
-          {MAP_STATUSES.includes(order.status) && <ExecutorOrderMap order={order} />}
+          {MAP_STATUSES.includes(order.status) && (
+            <MapSlot>
+              <ExecutorOrderMap order={order} />
+            </MapSlot>
+          )}
           {order.status === 'PENDING_CONFIRMATION' && order.confirm_deadline_at && (
             <Countdown until={order.confirm_deadline_at} label="Замовник має відповісти за" />
           )}
           {order.photo_url && <img className="photo" src={order.photo_url} alt="Ваш фотозвіт" />}
+          {order.dispute_id && <DisputeCard disputeId={order.dispute_id} />}
           <Notice>{actions.notice}</Notice>
           <ErrorBanner error={actions.error} />
           <ExecutorActions

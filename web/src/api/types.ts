@@ -79,6 +79,8 @@ export interface Order {
   confirm_deadline_at: string | null;
   /** Лише замовнику й лише в пам'яті. */
   payment?: PaymentInfo;
+  /** Лише у GET /orders/{id}; у списках та офлайн-знімках відсутнє. */
+  dispute_id?: string | null;
 }
 
 export interface CreateOrderInput {

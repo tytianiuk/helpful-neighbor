@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { lazy, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthProvider';
 import { LocationPicker } from '../../components/LocationPicker';
+import { MapSlot } from '../../components/map/MapSlot';
 import { ErrorBanner } from '../../components/ui';
 import { useOrderList } from '../orders/hooks';
 import { OrderList } from '../orders/OrderList';
-import { ExecutorMap } from './ExecutorMap';
 import { Feed } from './Feed';
 import { usePresence } from './PresenceProvider';
+
+const ExecutorMap = lazy(() => import('./ExecutorMap').then((m) => ({ default: m.ExecutorMap })));
 
 export function ExecutorPage() {
   const { user } = useAuth();
@@ -62,12 +64,14 @@ export function ExecutorPage() {
       <ErrorBanner error={active.error} />
 
       {user?.can_execute && presence.position && (
-        <ExecutorMap
-          position={presence.position}
-          online={presence.online}
-          selectedId={selected?.id}
-          onSelect={(id) => setSelected({ id })}
-        />
+        <MapSlot>
+          <ExecutorMap
+            position={presence.position}
+            online={presence.online}
+            selectedId={selected?.id}
+            onSelect={(id) => setSelected({ id })}
+          />
+        </MapSlot>
       )}
       {user?.can_execute && presence.online && presence.position && (
         <Feed position={presence.position} selected={selected} />

@@ -267,6 +267,49 @@ describe('Читання спорів', () => {
   });
 });
 
+describe('GET /orders/:id – dispute_id', () => {
+  const disputeIdOf = async (user: TestUser, orderId: string) => (await get(user, `/orders/${orderId}`)).json().dispute_id;
+
+  it('null без спору; у списку замовлень поля немає', async () => {
+    const { customer, executor, id } = await pendingConfirmationOrder();
+    expect(await disputeIdOf(customer, id)).toBeNull();
+    expect(await disputeIdOf(executor, id)).toBeNull();
+    expect((await get(customer, '/orders')).json().items[0]).not.toHaveProperty('dispute_id');
+  });
+
+  it.each([
+    ['PAYOUT_EXECUTOR', 'COMPLETED'],
+    ['REFUND_CUSTOMER', 'CANCELLED'],
+  ] as const)('обидва учасники бачать спір до і після вердикту %s', async (resolution, status) => {
+    const { customer, executor, id, disputeId } = await disputedOrder();
+    const stranger = await createExecutor();
+    for (const user of [customer, executor]) expect(await disputeIdOf(user, id)).toBe(disputeId);
+    expect((await get(stranger, `/orders/${id}`)).statusCode).toBe(403);
+
+    const moderator = await createModerator();
+    expect((await resolve(moderator, disputeId, resolution)).statusCode).toBe(200);
+
+    for (const user of [customer, executor]) {
+      expect(await disputeIdOf(user, id)).toBe(disputeId);
+      const card = await get(user, `/disputes/${disputeId}`);
+      expect(card.statusCode).toBe(200);
+      expect(card.headers['cache-control']).toBe('no-store');
+      expect(card.json()).toMatchObject({
+        order_status: status,
+        reason: REASON,
+        resolution,
+        created_at: expect.any(String),
+        resolved_at: expect.any(String),
+      });
+      expect(card.json()).not.toHaveProperty('participant_contacts');
+      expect(card.json()).not.toHaveProperty('status_history');
+      expect(card.body).not.toContain(ADDRESS);
+      expect(card.body).not.toContain(PHONE);
+    }
+    expect((await get(stranger, `/disputes/${disputeId}`)).statusCode).toBe(403);
+  });
+});
+
 describe('POST /admin/disputes/:id/resolve', () => {
   it.each([
     ['PAYOUT_EXECUTOR', 'COMPLETED', { HOLD: 'SUCCEEDED', CAPTURE: 'SUCCEEDED', PAYOUT: 'SUCCEEDED' }],
