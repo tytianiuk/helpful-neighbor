@@ -5,6 +5,7 @@ import { env } from './config/env.js';
 import { registerAuthContext } from './modules/auth/auth.middleware.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { disputesRoutes } from './modules/disputes/disputes.routes.js';
+import { geoRoutes } from './modules/geo/geo.routes.js';
 import { executorRoutes } from './modules/orders/executor.routes.js';
 import { ordersRoutes } from './modules/orders/orders.routes.js';
 import { mockPaymentEnabled, mockPaymentRoutes, paymentWebhookRoutes } from './modules/payments/payment-webhook.routes.js';
@@ -93,6 +94,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(authRoutes, { prefix: '/api/v1' });
   await app.register(usersRoutes, { prefix: '/api/v1' });
   await app.register(telegramRoutes, { prefix: '/api/v1' });
+  await app.register(geoRoutes, { prefix: '/api/v1' });
   await app.register(executorRoutes, { prefix: '/api/v1' });
   await app.register(ordersRoutes, { prefix: '/api/v1' });
   await app.register(disputesRoutes, { prefix: '/api/v1' });

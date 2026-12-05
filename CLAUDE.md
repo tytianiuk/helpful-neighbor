@@ -5,7 +5,7 @@
 Усі архітектурні рішення, контракти та вимоги зафіксовані в директорії `spec/`, тому перед написанням або зміною будь-якого модуля обов'язково звіряйся з відповідними документами:
 
 * У файлах `spec/fr.md` та `spec/nfr.md` описані функціональні ролі, матриця доступів і нефункціональні обмеження (затримки, SLA, RPO=0).
-* У документах `spec/architecture-c4.md` та `spec/adr/ADR_001`–`ADR_009` визначені межі контейнерів і зафіксовані ключові технологічні рішення.
+* У документах `spec/architecture-c4.md` та `spec/adr/ADR_001`–`ADR_014` визначені межі контейнерів і зафіксовані ключові технологічні рішення.
 * У `spec/data-model.md` міститься DDL-схема PostgreSQL, правила шифрування PII, ключі Redis та шаблони ключів S3.
 * У файлах `spec/processes/order-fsm.md`, `payment-saga.md` та `photo-offline-sync.md` описані життєвий цикл замовлення, платіжна сага та офлайн-черга синхронізації.
 * У `spec/api-v1.md` зафіксовані точні контракти REST API (`/api/v1`) та подій WebSocket (`/ws/v1`).
@@ -33,7 +33,8 @@ src/
 │   ├── orders/             # Доменна модель замовлення, FSM, геострічка 2 км
 │   ├── payments/           # Оркестратор Payment Saga та адаптер платіжного шлюзу
 │   ├── disputes/           # Відкриття та арбітраж спорів модератором
-│   └── realtime/           # WebSocket-сервер (/ws/v1) та розсилка подій
+│   ├── realtime/           # WebSocket-сервер (/ws/v1) та розсилка подій
+│   └── geo/                # Зворотне геокодування (ADR_014)
 └── workers/                # Фонові воркери (SearchTimeout, AutoConfirm, StaleExecutor, PaymentRetry)
 ```
 
@@ -62,7 +63,7 @@ src/
 
 ## 5. Redis та S3
 
-* Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`, `tg_verify:{token}` та `tg_chat:{chat_id}` з TTL `5 хв`, `ratelimit:tg_link:{user_guid}`, `ratelimit:profile_update:{user_guid}`, `ratelimit:data_export:{user_guid}` з TTL `10 хв`).
+* Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`, `tg_verify:{token}` та `tg_chat:{chat_id}` з TTL `5 хв`, `ratelimit:tg_link:{user_guid}`, `ratelimit:profile_update:{user_guid}`, `ratelimit:data_export:{user_guid}` з TTL `10 хв`, `ratelimit:geo_reverse:{user_guid}` з TTL `10 хв`, `ratelimit:geo_upstream` з TTL `1 сек`).
 * Завантаження фотозвітів у S3 або LocalStack відбувається лише з клієнта через Presigned URL (`TTL 5 хв`, шаблон `reports/{order_id}/{uuid}.jpg`), а перед переведенням замовлення у `PENDING_CONFIRMATION` бекенд зобов'язаний виконати `HeadObject` і перевірити існування файлу та його розмір (не більше `5 МБ`).
 
 ---

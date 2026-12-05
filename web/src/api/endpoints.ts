@@ -67,6 +67,12 @@ export const ordersApi = {
     request<unknown>('POST', `/orders/${id}/complete`, { body: { s3_key: s3Key }, idempotencyKey: key }),
 };
 
+export const geoApi = {
+  /** Підказка адреси для обраної точки (ADR_014). Координати лишаються тільки в пам'яті. */
+  reverse: (lat: number, lng: number) =>
+    request<{ address: string | null }>('GET', `/geo/reverse?lat=${lat}&lng=${lng}`, { timeoutMs: 5_000 }),
+};
+
 export const disputesApi = {
   get: (id: string) => request<Dispute>('GET', `/disputes/${id}`),
   listOpen: () => request<{ items: AdminDispute[] }>('GET', '/admin/disputes'),

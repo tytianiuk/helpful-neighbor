@@ -37,7 +37,7 @@ async function setProfile(user: TestUser, name: string, home: string | null = nu
 
 /** Одне завершене замовлення (HOLD → CAPTURE → PAYOUT) та одне ще в пошуку. */
 async function scenario() {
-  const customer = await createUser({ phone: PHONE });
+  const customer = await createUser({ phone: PHONE, phoneVerified: true });
   const executor = await createUser({ canExecute: true, phone: EXECUTOR_PHONE });
   await setProfile(customer, CUSTOMER_NAME, CUSTOMER_HOME);
   await setProfile(executor, EXECUTOR_NAME);
@@ -115,7 +115,7 @@ describe('GET /api/v1/me/export', () => {
   });
 
   it('адреса активного замовлення не потрапляє в експорт виконавця', async () => {
-    const customer = await createUser({ phone: PHONE });
+    const customer = await createUser({ phone: PHONE, phoneVerified: true });
     const executor = await createExecutor();
     const id = await createOrder(customer);
     await post(executor, `/orders/${id}/accept`);
@@ -128,7 +128,7 @@ describe('GET /api/v1/me/export', () => {
   });
 
   it('спори: власна причина — автору, іншій стороні null; без чужих GUID та модератора', async () => {
-    const customer = await createUser({ phone: PHONE });
+    const customer = await createUser({ phone: PHONE, phoneVerified: true });
     const executor = await createUser({ canExecute: true, phone: EXECUTOR_PHONE });
     const moderator = await createUser({ isModerator: true });
     const reason = 'Олена: товар не той, мій номер у домофоні';

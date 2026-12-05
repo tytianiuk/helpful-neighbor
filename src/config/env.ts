@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
-/** Заглушка для mock-режиму: зі справжнім ботом посилання на неї вело б на чужий акаунт. */
-const PLACEHOLDER_BOT_USERNAME = 'neighbor_helper_bot';
+/** Типове ім'я лише для mock-режиму: зі справжнім ботом ім'я задається явно (ADR_009). */
+const MOCK_BOT_USERNAME = 'neighbor_helper_bot';
 
 export const envSchema = z.object({
   // Застосунок
@@ -57,6 +57,9 @@ export const envSchema = z.object({
   // Автентифікація Google OAuth 2.0
   GOOGLE_CLIENT_ID: z.string().min(1),
 
+  // Зворотне геокодування (ADR_014); порожній рядок вимикає
+  GEOCODER_URL: z.union([z.literal(''), z.string().url()]).default('https://nominatim.openstreetmap.org'),
+
   // Платіжний шлюз Stripe (ADR_013); порожній секрет = не задано
   PAYMENT_GATEWAY_MODE: z.enum(['mock', 'sandbox', 'production']).default('mock'),
   PAYMENT_GATEWAY_URL: z.string().url().default('https://api.stripe.com'),
@@ -71,10 +74,10 @@ export const envSchema = z.object({
 
   // Telegram-бот підтвердження телефону (ADR_009); порожній рядок = не задано
   TELEGRAM_BOT_MODE: z.enum(['mock', 'polling', 'webhook']).default('mock'),
-  TELEGRAM_BOT_USERNAME: z
-    .string()
-    .regex(/^[A-Za-z0-9_]{5,32}$/, "TELEGRAM_BOT_USERNAME — ім'я бота без @")
-    .default(PLACEHOLDER_BOT_USERNAME),
+  TELEGRAM_BOT_USERNAME: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().regex(/^[A-Za-z0-9_]{5,32}$/, "TELEGRAM_BOT_USERNAME — ім'я бота без @").optional(),
+  ),
   TELEGRAM_BOT_TOKEN: z.string().default(''),
   TELEGRAM_WEBHOOK_SECRET: z
     .string()
@@ -87,6 +90,14 @@ export const envSchema = z.object({
   const botMode = config.TELEGRAM_BOT_MODE;
   if (botMode !== 'mock') {
     requireValue('TELEGRAM_BOT_TOKEN', `обов'язковий при TELEGRAM_BOT_MODE=${botMode}`);
+  }
+  // ADR_009: з типовим іменем посилання могло б вести на чужого бота
+  if (botMode !== 'mock' && !config.TELEGRAM_BOT_USERNAME) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['TELEGRAM_BOT_USERNAME'],
+      message: `при TELEGRAM_BOT_MODE=${botMode} вкажіть ім'я свого бота`,
+    });
   }
   if (botMode === 'webhook') {
     requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
@@ -115,7 +126,7 @@ export const envSchema = z.object({
   if (config.NODE_ENV === 'production' && botMode === 'mock') {
     requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при NODE_ENV=production");
   }
-});
+}).transform((config) => ({ ...config, TELEGRAM_BOT_USERNAME: config.TELEGRAM_BOT_USERNAME ?? MOCK_BOT_USERNAME }));
 
 export type Env = z.infer<typeof envSchema>;
 

@@ -13,6 +13,8 @@ export const fakeMap = {
   fitBounds: vi.fn(),
   invalidateSize: vi.fn(),
   inBounds: true,
+  center: { lat: 50.4501, lng: 30.5234 },
+  getCenter: () => latLng(fakeMap.center.lat, fakeMap.center.lng),
   getBounds: () => ({ contains: () => fakeMap.inBounds }),
 };
 
@@ -23,6 +25,7 @@ const markerHandlers = new Map<string, Handlers>();
 export function resetMap(): void {
   for (const fn of [fakeMap.setView, fakeMap.flyTo, fakeMap.fitBounds, fakeMap.invalidateSize]) fn.mockClear();
   fakeMap.inBounds = true;
+  fakeMap.center = { lat: 50.4501, lng: 30.5234 };
   mapHandlers = {};
   tileHandlers = {};
   markerHandlers.clear();

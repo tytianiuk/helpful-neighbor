@@ -8,3 +8,9 @@ describe('redactUrlToken', () => {
     expect(redactUrlToken('/api/v1/orders/nearby?lat=50.4&lng=30.5')).toBe('/api/v1/orders/nearby?lat=50.4&lng=30.5');
   });
 });
+
+describe('redactUrlToken: геокодування', () => {
+  it('маскує всі параметри /geo/reverse (координати доручення)', () => {
+    expect(redactUrlToken('/api/v1/geo/reverse?lat=50.4501&lng=30.5234')).toBe('/api/v1/geo/reverse?[Redacted]');
+  });
+});

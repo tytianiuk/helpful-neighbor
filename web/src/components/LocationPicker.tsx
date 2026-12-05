@@ -1,68 +1,30 @@
 import { lazy, useState } from 'react';
-import { isValidPoint, KYIV_PRESETS, type Point } from '../geo/presets';
+import type { Point } from '../geo/presets';
 import { MapSlot } from './map/MapSlot';
 
 const MapPicker = lazy(() => import('./map/MapPicker').then((m) => ({ default: m.MapPicker })));
 
-/** Координати: мапа, пресет Києва, геолокація пристрою або ручне введення. */
+/** Точка доручення: клік чи маркер на мапі, центр мапи (з клавіатури) або геолокація пристрою. */
 export function LocationPicker(props: {
   value: Point | null;
   onSelect(point: Point): void;
   onGps(): void;
 }) {
-  const [lat, setLat] = useState('');
-  const [lng, setLng] = useState('');
-  const manual = { lat: Number(lat.replace(',', '.')), lng: Number(lng.replace(',', '.')) };
-  const preset = KYIV_PRESETS.find((p) => p.lat === props.value?.lat && p.lng === props.value?.lng);
+  const [centerRequest, setCenterRequest] = useState(0);
 
   return (
     <fieldset className="stack">
       <legend>Точка на мапі</legend>
       <MapSlot>
-        <MapPicker value={props.value} onSelect={props.onSelect} />
+        <MapPicker value={props.value} onSelect={props.onSelect} centerRequest={centerRequest} />
       </MapSlot>
-      <p className="muted">Торкніться мапи або перетягніть маркер.</p>
-      <label>
-        Район Києва
-        <select
-          value={preset?.id ?? ''}
-          onChange={(event) => {
-            const next = KYIV_PRESETS.find((p) => p.id === event.target.value);
-            if (next) props.onSelect({ lat: next.lat, lng: next.lng });
-          }}
-        >
-          <option value="">— оберіть —</option>
-          {KYIV_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <button type="button" className="button button-secondary" onClick={props.onGps}>
-        Моя геолокація
+      <p className="muted">Торкніться мапи або перетягніть маркер. З клавіатури: зсуньте мапу стрілками й оберіть її центр.</p>
+      <button type="button" className="button button-secondary" onClick={() => setCenterRequest((n) => n + 1)}>
+        Обрати центр мапи
       </button>
-      <details>
-        <summary>Ввести координати вручну</summary>
-        <div className="row">
-          <label>
-            Широта
-            <input inputMode="decimal" value={lat} onChange={(e) => setLat(e.target.value)} placeholder="50.4501" />
-          </label>
-          <label>
-            Довгота
-            <input inputMode="decimal" value={lng} onChange={(e) => setLng(e.target.value)} placeholder="30.5234" />
-          </label>
-        </div>
-        <button
-          type="button"
-          className="button button-secondary"
-          disabled={!lat || !lng || !isValidPoint(manual)}
-          onClick={() => props.onSelect(manual)}
-        >
-          Застосувати
-        </button>
-      </details>
+      <button type="button" className="button button-secondary" onClick={props.onGps}>
+        Використати мою геолокацію
+      </button>
       <p className="muted" aria-live="polite">
         {props.value ? `Обрано: ${props.value.lat.toFixed(4)}, ${props.value.lng.toFixed(4)}` : 'Точку ще не обрано'}
       </p>

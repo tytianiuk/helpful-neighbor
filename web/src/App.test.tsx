@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { sessionStore } from './auth/session-store';
 import { clearLocalData } from './offline/db';
+import { clickMap, resetMap } from './test/leaflet.mock';
 import { apiError, mockFetch, signIn, USER, type Call, type Reply } from './test/helpers';
 
 class SilentSocket {
@@ -30,6 +31,7 @@ function server(extra: (call: Call) => Reply | undefined = () => undefined) {
 beforeEach(async () => {
   await clearLocalData();
   vi.stubGlobal('WebSocket', SilentSocket);
+  resetMap();
   window.history.pushState({}, '', '/');
 });
 afterEach(() => {
@@ -105,6 +107,8 @@ describe('застосунок', () => {
     signIn();
     let attempts = 0;
     const calls = server((call) => {
+      if (call.path === '/me') return { body: { ...profile, phone_verified: true } };
+      if (call.path.startsWith('/geo/reverse')) return { body: { address: 'вулиця Політехнічна, 14, Київ' } };
       if (call.path !== '/orders') return undefined;
       attempts += 1;
       return attempts === 1 ? 'network-error' : { status: 201, body: { id: 'new-order', status: 'SEARCHING' } };
@@ -114,14 +118,19 @@ describe('застосунок', () => {
     const next = () => fireEvent.click(screen.getByRole('button', { name: 'Далі' }));
     const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
+    await screen.findByRole('heading', { name: 'Нове доручення' });
     fill('Опис', 'Купити хліб');
     next();
     fill('Винагорода, грн', '150,50');
     next();
-    fill('Точна адреса', 'вул. Політехнічна, 14');
-    fill('Район Києва', 'kpi');
+    await screen.findByTestId('map');
+    act(() => void clickMap(50.4488, 30.4572));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Точна адреса') as HTMLInputElement).value).toBe('вулиця Політехнічна, 14, Київ'),
+    );
     next();
     const publish = screen.getByRole('button', { name: 'Опублікувати' });
+    await waitFor(() => expect((publish as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(publish);
     await screen.findByRole('alert');
     fireEvent.click(publish);
@@ -132,7 +141,7 @@ describe('застосунок', () => {
       category: 'DELIVERY',
       description: 'Купити хліб',
       reward_amount: 15050,
-      exact_address: 'вул. Політехнічна, 14',
+      exact_address: 'вулиця Політехнічна, 14, Київ',
       approx_lat: 50.4488,
       approx_lng: 30.4572,
     });

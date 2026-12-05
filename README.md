@@ -37,7 +37,7 @@ web/               # PWA-клієнт (окремий npm-пакет)
 
 Ключові сценарії: замовлення проходить FSM `PENDING_PAYMENT → SEARCHING → ACCEPTED → IN_PROGRESS → PENDING_CONFIRMATION → COMPLETED` (або `CANCELLED` / `DISPUTED`); кошти блокуються, списуються та повертаються через Payment Saga.
 
-**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється, у `production` відхиляється), геосервіс.
+**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється, у `production` відхиляється), пряме геокодування та маршрути.
 
 ## Швидкий старт
 
@@ -91,7 +91,7 @@ npm run build && npm start
 
 ### Ролі для локальної перевірки
 
-**Виконавець** — підтвердіть телефон. У режимі `TELEGRAM_BOT_MODE=mock` бот не потрібен: ви самі надсилаєте оновлення у вебхук (якщо задано `TELEGRAM_WEBHOOK_SECRET`, додайте заголовок `X-Telegram-Bot-Api-Secret-Token`).
+**Замовник і виконавець** — підтвердіть телефон: без цього не можна ні створити доручення (`403 PHONE_NOT_VERIFIED`), ні вийти на лінію. Двом акаунтам потрібні різні номери, `chat.id` та `from.id`. У режимі `TELEGRAM_BOT_MODE=mock` бот не потрібен: ви самі надсилаєте оновлення у вебхук (якщо задано `TELEGRAM_WEBHOOK_SECRET`, додайте заголовок `X-Telegram-Bot-Api-Secret-Token`).
 
 ```bash
 # 1. Токен (session_token – з POST /api/v1/auth/google)
@@ -178,8 +178,7 @@ Telegram передає секрет у заголовку `X-Telegram-Bot-Api-S
 2. Встановіть Stripe CLI та перенаправте вебхуки на локальний сервер; команда виведе `whsec_…`:
    ```bash
    stripe login
-   stripe listen --forward-to localhost:3000/api/v1/webhooks/payments \
-     --events payment_intent.amount_capturable_updated,checkout.session.expired,payment_intent.succeeded,payment_intent.canceled,charge.refunded,refund.failed
+   stripe listen --forward-to localhost:3000/api/v1/webhooks/payments --events payment_intent.amount_capturable_updated,checkout.session.expired,payment_intent.succeeded,payment_intent.canceled,charge.refunded,refund.failed
    ```
 3. У `.env` задайте `PAYMENT_GATEWAY_MODE=sandbox`, `PAYMENT_GATEWAY_URL=https://api.stripe.com`, `PAYMENT_GATEWAY_SECRET=sk_test_…`, `PAYMENT_WEBHOOK_SECRET=whsec_…` та перезапустіть бекенд. `APP_URL` – адреса клієнта, на яку повертає Checkout.
 4. Картки: `4242 4242 4242 4242` – успіх, `4000 0000 0000 0002` – відмова (будь-які майбутній строк і CVC).
@@ -204,9 +203,10 @@ Telegram передає секрет у заголовку `X-Telegram-Bot-Api-S
 | `GOOGLE_SUB_HASH_PEPPER`, `PHONE_HASH_PEPPER` | Секрети для хешів пошуку | **замінити** |
 | `GOOGLE_CLIENT_ID` | OAuth-клієнт Google | **замінити** |
 | `TELEGRAM_BOT_MODE` | `mock` (без запитів до Telegram), `polling` або `webhook` | `mock` |
-| `TELEGRAM_BOT_USERNAME` | Ім'я бота без `@`; у `polling` і `webhook` – ваш бот, не заглушка | `neighbor_helper_bot` |
+| `TELEGRAM_BOT_USERNAME` | Ім'я бота без `@`; у `polling` і `webhook` обов'язково задати ім'я свого бота | порожньо (у `mock` – `neighbor_helper_bot`) |
 | `TELEGRAM_BOT_TOKEN` | Токен від @BotFather; обов'язковий у `polling` і `webhook` | порожньо |
 | `TELEGRAM_WEBHOOK_SECRET` | Секрет вебхука; обов'язковий у `webhook`, а в `production` також у `mock` | порожньо |
+| `GEOCODER_URL` | Nominatim для `GET /geo/reverse` (ADR_014); порожній рядок вимикає. Отримує координати обраних точок | `https://nominatim.openstreetmap.org` |
 | `PAYMENT_GATEWAY_MODE` | `mock`, `sandbox` або `production` | `mock` |
 | `PAYMENT_GATEWAY_URL`, `PAYMENT_GATEWAY_SECRET` | API Stripe та secret key | `https://api.stripe.com`, порожньо |
 | `PAYMENT_WEBHOOK_SECRET` | Signing secret вебхука | порожньо |

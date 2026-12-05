@@ -6,7 +6,7 @@ import { REPORT_CONTENT_TYPES } from '../../shared/s3/reports.repository.js';
 export const latitude = z.number().min(-85.05112878).max(85.05112878);
 export const longitude = z.number().min(-180).max(180);
 
-const queryNumber = (schema: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(schema);
+export const queryNumber = (schema: z.ZodNumber) => z.string().trim().min(1).transform(Number).pipe(schema);
 
 export const createOrderSchema = z
   .object({

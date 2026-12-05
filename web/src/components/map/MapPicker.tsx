@@ -10,9 +10,11 @@ const POINT_ZOOM = 16;
 interface Props {
   value: Point | null;
   onSelect(point: Point): void;
+  /** Зростає з кожним натисканням «Обрати центр мапи». */
+  centerRequest: number;
 }
 
-function PickerLayer({ value, onSelect }: Props) {
+function PickerLayer({ value, onSelect, centerRequest }: Props) {
   const map = useMap();
   // Точка, яку вид уже враховує: початкова або поставлена на самій мапі
   const shown = useRef(value);
@@ -50,7 +52,15 @@ function PickerLayer({ value, onSelect }: Props) {
     };
   }, [map]);
 
-  // Пресет, GPS чи ручне введення — перелітаємо. Клік і перетягування вид не смикають.
+  // Лише нове натискання: початкове значення лічильника точку не обирає
+  const handledCenter = useRef(centerRequest);
+  useEffect(() => {
+    if (handledCenter.current === centerRequest) return;
+    handledCenter.current = centerRequest;
+    pick(map.getCenter());
+  }, [map, centerRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Точка ззовні (GPS) — перелітаємо. Клік і перетягування вид не смикають.
   useEffect(() => {
     if (!value || value === shown.current) return;
     shown.current = value;
@@ -71,8 +81,10 @@ function PickerLayer({ value, onSelect }: Props) {
 export function MapPicker(props: Props) {
   const [initial] = useState(() => props.value);
   return (
-    <BaseMap label="Мапа вибору точки" center={initial ?? KYIV_CENTER} zoom={initial ? POINT_ZOOM : 12}>
-      <PickerLayer {...props} />
-    </BaseMap>
+    <div className="map-picker">
+      <BaseMap label="Мапа вибору точки" center={initial ?? KYIV_CENTER} zoom={initial ? POINT_ZOOM : 12}>
+        <PickerLayer {...props} />
+      </BaseMap>
+    </div>
   );
 }

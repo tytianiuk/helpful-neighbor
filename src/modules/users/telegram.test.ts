@@ -183,6 +183,15 @@ describe('Конфігурація Telegram', () => {
     expect(parse({ TELEGRAM_BOT_MODE: 'polling', NODE_ENV: 'production', ...realBot }).success).toBe(true);
   });
 
+  it("явно задане ім'я приймається, зокрема те, що збігається з типовим для mock", () => {
+    const own = { ...realBot, TELEGRAM_BOT_USERNAME: 'neighbor_helper_bot' };
+    expect(parse({ TELEGRAM_BOT_MODE: 'polling', ...own }).success).toBe(true);
+  });
+
+  it('без імені mock отримує типове', () => {
+    expect(parse({}).data?.TELEGRAM_BOT_USERNAME).toBe('neighbor_helper_bot');
+  });
+
   it('production вимагає секрет навіть у mock', () => {
     expect(failedPaths({ NODE_ENV: 'production' })).toEqual(['TELEGRAM_WEBHOOK_SECRET']);
     expect(parse({ NODE_ENV: 'production', TELEGRAM_WEBHOOK_SECRET: SECRET }).success).toBe(true);

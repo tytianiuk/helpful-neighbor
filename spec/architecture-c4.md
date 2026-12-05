@@ -131,7 +131,7 @@ flowchart TB
     style telegram fill:#4b5563,stroke:#9ca3af,color:#ffffff
 ```
 
-> Геосервіс із C1 бекенд поки не викликає: координати надсилає клієнт.
+> Геосервіс із C1 бекенд викликає лише для зворотного геокодування (`modules/geo`, ADR_014); маршрути не будуються.
 
 ## C3: Backend Components
 

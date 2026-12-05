@@ -269,6 +269,8 @@ CREATE TABLE idempotency_keys (
 | `ratelimit:tg_link:{user_guid}` | `STRING` | Лічильник виданих посилань (не більше 5 у вікні) | `10 хв` |
 | `ratelimit:profile_update:{user_guid}` | `STRING` | Лічильник `PATCH /me/profile` (не більше 10 у вікні) | `10 хв` |
 | `ratelimit:data_export:{user_guid}` | `STRING` | Лічильник `GET /me/export` (не більше 5 у вікні) | `10 хв` |
+| `ratelimit:geo_reverse:{user_guid}` | `STRING` | Лічильник `GET /geo/reverse` (не більше 30 у вікні) | `10 хв` |
+| `ratelimit:geo_upstream` | `STRING` | Спільний лічильник запитів до зовнішнього геокодера (не більше 1 у вікні, ADR_014) | `1 сек` |
 | `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху або вичерпання 9 повторів (~23 год)) |
 
 ### S3 / LocalStack (Об'єктне сховище)

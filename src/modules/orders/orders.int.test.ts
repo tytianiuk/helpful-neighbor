@@ -14,6 +14,7 @@ import {
   createExecutor,
   createModerator,
   createOrder,
+  createUser,
   dbOrder,
   expectWiped,
   get,
@@ -123,6 +124,54 @@ describe('Створення замовлення', () => {
   });
 });
 
+describe('Підтверджений телефон замовника (ADR_009)', () => {
+  const setVerified = (user: TestUser, verified: boolean) =>
+    pool.query('UPDATE pii_profiles SET phone_verified = $2 WHERE user_guid = $1', [user.guid, verified]);
+  const orderCount = async (user: TestUser) =>
+    (await pool.query('SELECT COUNT(*)::int AS n FROM orders WHERE customer_guid = $1', [user.guid])).rows[0].n;
+
+  it('без підтвердження — 403 PHONE_NOT_VERIFIED без замовлення й саги; після нього той самий ключ дає 201', async () => {
+    const customer = await createUser({ phone: PHONE });
+    const key = randomUUID();
+
+    const denied = await post(customer, '/orders', orderPayload(), key);
+
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toEqual({
+      error: { code: 'PHONE_NOT_VERIFIED', message: expect.any(String), details: {} },
+    });
+    expect(await orderCount(customer)).toBe(0);
+    const leftovers = await pool.query(
+      `SELECT (SELECT COUNT(*)::int FROM saga_steps s JOIN orders o ON o.id = s.order_id WHERE o.customer_guid = $1) AS steps,
+              (SELECT COUNT(*)::int FROM idempotency_keys WHERE user_guid = $1) AS keys`,
+      [customer.guid],
+    );
+    expect(leftovers.rows[0]).toEqual({ steps: 0, keys: 0 });
+
+    await setVerified(customer, true);
+    const created = await post(customer, '/orders', orderPayload(), key);
+
+    expect(created.statusCode).toBe(201);
+    expect(created.json().status).toBe('SEARCHING');
+    expect(await orderCount(customer)).toBe(1);
+  });
+
+  it('повтор уже створеного замовлення повертає збережену 201, навіть якщо підтвердження знято', async () => {
+    const customer = await createCustomer();
+    const key = randomUUID();
+    const first = await post(customer, '/orders', orderPayload(), key);
+    await setVerified(customer, false);
+
+    const replay = await post(customer, '/orders', orderPayload(), key);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json()).toEqual(first.json());
+
+    const fresh = await post(customer, '/orders', orderPayload());
+    expect(fresh.statusCode).toBe(403);
+    expect(await orderCount(customer)).toBe(1);
+  });
+});
+
 describe('Бронювання та race condition', () => {
   it('два одночасні accept: рівно один виконавець, інший отримує ORDER_ALREADY_TAKEN', async () => {
     const customer = await createCustomer();
@@ -167,7 +216,7 @@ describe('Бронювання та race condition', () => {
   });
 
   it('не можна прийняти власне або прострочене доручення', async () => {
-    const owner = await createExecutor();
+    const owner = await createUser({ canExecute: true, phoneVerified: true });
     const own = await createOrder(owner);
     expect((await post(owner, `/orders/${own}/accept`)).statusCode).toBe(403);
 
@@ -417,7 +466,8 @@ describe('Присутність виконавця та стрічка 2 км',
 
   it('nearby: лише SEARCHING у радіусі 2 км, без власних і без PII', async () => {
     const customer = await createCustomer();
-    const executor = await createExecutor();
+    // Створює й власне замовлення, тож телефон підтверджено
+    const executor = await createUser({ canExecute: true, phoneVerified: true });
     // Окрема точка, щоб не перетинатися із замовленнями інших тестів
     const base = { lat: 49.84, lng: 24.03 };
     const at = (latOffset: number) => ({ approx_lat: base.lat + latOffset, approx_lng: base.lng });

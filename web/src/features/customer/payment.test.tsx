@@ -46,8 +46,12 @@ function renderAt(path: string, element: React.ReactNode) {
   );
 }
 
-function publish(response: object) {
-  mockFetch(() => ({ status: 201, body: { id: ID, reward_amount: 15_000, ...response } }));
+async function publish(response: object) {
+  mockFetch((call) =>
+    call.path === '/me'
+      ? { body: { phone_verified: true } }
+      : { status: 201, body: { id: ID, reward_amount: 15_000, ...response } },
+  );
   renderAt('/customer/new', <CreateOrderPage />);
   const next = () => fireEvent.click(screen.getByRole('button', { name: 'Далі' }));
   fireEvent.change(screen.getByLabelText('Опис'), { target: { value: 'Хліб' } });
@@ -57,24 +61,26 @@ function publish(response: object) {
   fireEvent.change(screen.getByLabelText('Точна адреса'), { target: { value: 'вул. Тестова, 1' } });
   fireEvent.click(screen.getByRole('button', { name: 'точка' }));
   next();
-  fireEvent.click(screen.getByRole('button', { name: 'Опублікувати' }));
+  const submit = screen.getByRole('button', { name: 'Опублікувати' }) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
 }
 
 describe('створення доручення', () => {
   it('синхронний mock: одразу картка замовлення без редіректу', async () => {
-    publish({ status: 'SEARCHING' });
+    await publish({ status: 'SEARCHING' });
     expect(await screen.findByText('картка замовлення')).toBeTruthy();
     expect(checkout.assign).not.toHaveBeenCalled();
   });
 
   it('PENDING_PAYMENT з checkout_url: перехід на сторінку оплати', async () => {
-    publish({ status: 'PENDING_PAYMENT', payment: { checkout_url: URL_CHECKOUT, mock: false } });
+    await publish({ status: 'PENDING_PAYMENT', payment: { checkout_url: URL_CHECKOUT, mock: false } });
     await waitFor(() => expect(checkout.assign).toHaveBeenCalledWith(URL_CHECKOUT));
     expect(screen.queryByText('картка замовлення')).toBeNull();
   });
 
   it('async mock без посилання: картка замовлення', async () => {
-    publish({ status: 'PENDING_PAYMENT', payment: { checkout_url: null, mock: true } });
+    await publish({ status: 'PENDING_PAYMENT', payment: { checkout_url: null, mock: true } });
     expect(await screen.findByText('картка замовлення')).toBeTruthy();
   });
 });

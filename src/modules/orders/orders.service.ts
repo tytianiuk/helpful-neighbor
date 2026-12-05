@@ -193,6 +193,8 @@ export class OrdersService {
           assertSameRequest(record, scope);
           return { record };
         }
+        // Після claim: повтор уже створеного замовлення не залежить від телефону, а відмова відкочує ключ
+        await this.requireVerifiedPhone(scope.userGuid, client);
         const order = await this.orders.insert(
           {
             customerGuid: scope.userGuid,
@@ -677,6 +679,14 @@ export class OrdersService {
       throw new AppError('UNAUTHORIZED', 'Сесія недійсна');
     }
     return user;
+  }
+
+  /** Виконавцю потрібен гарантований канал зв'язку із замовником (ADR_009). */
+  private async requireVerifiedPhone(userGuid: string, client: PoolClient): Promise<void> {
+    const profile = await this.users.findPiiProfile(userGuid, client);
+    if (profile?.phone_verified !== true) {
+      throw new AppError('PHONE_NOT_VERIFIED', 'Підтвердіть номер телефону, щоб створити доручення');
+    }
   }
 
   private async requireVerifiedExecutor(userGuid: string): Promise<void> {

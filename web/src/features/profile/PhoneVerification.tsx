@@ -60,7 +60,7 @@ export function PhoneVerification({ profile }: { profile: Profile }) {
         <p className="banner banner-info">✓ Номер {profile.phone} підтверджено</p>
       ) : (
         <>
-          <p className="muted">Потрібне, щоб виконувати доручення. Лише через Telegram-бот.</p>
+          <p className="muted">Потрібне, щоб створювати та виконувати доручення. Лише через Telegram-бот.</p>
           <button type="button" className="button" disabled={link.isPending} onClick={openBot}>
             Підтвердити через Telegram
           </button>

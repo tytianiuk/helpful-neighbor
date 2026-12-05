@@ -135,7 +135,7 @@ describe('PING_LOCATION', () => {
 describe('NEW_NEARBY_ORDER та ORDER_TAKEN', () => {
   async function neighbourhood() {
     // Замовник теж виконавець на лінії поруч: власних подій отримувати не повинен
-    const customer = await createUser({ canExecute: true, phone: '+380671234567' });
+    const customer = await createUser({ canExecute: true, phone: '+380671234567', phoneVerified: true });
     const [first, second, far, expired] = [
       await createExecutor(),
       await createExecutor(),

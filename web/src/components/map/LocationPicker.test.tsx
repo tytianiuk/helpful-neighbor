@@ -55,16 +55,35 @@ describe('вибір точки на мапі', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
-  it('пресет і «Моя геолокація» перелітають на нову точку, зокрема повторно', async () => {
+  it('немає районів Києва та ручного введення координат', async () => {
     await renderPicker();
-    fireEvent.change(screen.getByLabelText('Район Києва'), { target: { value: 'kpi' } });
-    expect(fakeMap.flyTo).toHaveBeenLastCalledWith([50.4488, 30.4572], 16);
+    expect(screen.queryByLabelText('Район Києва')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByText('Ввести координати вручну')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Застосувати' })).toBeNull();
+  });
 
-    const gps = screen.getByRole('button', { name: 'Моя геолокація' });
-    fireEvent.click(gps);
-    fireEvent.click(gps);
+  it('«Використати мою геолокацію» перелітає на точку', async () => {
+    await renderPicker();
+    fireEvent.click(screen.getByRole('button', { name: 'Використати мою геолокацію' }));
+    expect(marker()!.dataset.position).toBe(`${GPS.lat},${GPS.lng}`);
     expect(fakeMap.flyTo).toHaveBeenLastCalledWith([GPS.lat, GPS.lng], 16);
-    expect(fakeMap.flyTo).toHaveBeenCalledTimes(3);
+  });
+
+  it('«Обрати центр мапи» обирає поточний центр, зокрема повторно, без перельоту', async () => {
+    await renderPicker();
+    expect(onSelect).not.toHaveBeenCalled();
+    const center = screen.getByRole('button', { name: 'Обрати центр мапи' });
+
+    fireEvent.click(center);
+    expect(onSelect).toHaveBeenLastCalledWith({ lat: 50.4501, lng: 30.5234 });
+
+    fakeMap.center = { lat: 50.48, lng: 30.55 };
+    fireEvent.click(center);
+    expect(onSelect).toHaveBeenLastCalledWith({ lat: 50.48, lng: 30.55 });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(fakeMap.flyTo).not.toHaveBeenCalled();
   });
 
   it('без обраної точки центрується на користувачі, але точку не обирає', async () => {

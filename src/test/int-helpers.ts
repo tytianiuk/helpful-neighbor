@@ -50,6 +50,7 @@ export function setupIntegration(): void {
         `ratelimit:tg_link:${user.guid}`,
         `ratelimit:profile_update:${user.guid}`,
         `ratelimit:data_export:${user.guid}`,
+        `ratelimit:geo_reverse:${user.guid}`,
       );
       await redis.zrem('geo:executors', user.guid);
     }
@@ -60,16 +61,18 @@ export function setupIntegration(): void {
   });
 }
 
-export async function createUser(options: { canExecute?: boolean; isModerator?: boolean; phone?: string } = {}) {
-  const { canExecute = false, isModerator = false, phone } = options;
+export async function createUser(options: { canExecute?: boolean; isModerator?: boolean; phone?: string; phoneVerified?: boolean } = {}) {
+  const { canExecute = false, isModerator = false, phone, phoneVerified = false } = options;
   const result = await pool.query<{ user_guid: string }>(
     'INSERT INTO users (can_execute, is_moderator) VALUES ($1, $2) RETURNING user_guid',
     [canExecute, isModerator],
   );
   const guid = result.rows[0]!.user_guid;
   await pool.query(
-    'INSERT INTO pii_profiles (user_guid, google_sub_hash, full_name_enc, phone_enc) VALUES ($1, $2, $3, $4)',
-    [guid, guid.replaceAll('-', ''), encryptToBuffer('Тест'), phone ? encryptToBuffer(phone) : null],
+    // phone_hash лишається NULL: тестові замовники ділять один номер, а унікальний індекс NULL ігнорує
+    `INSERT INTO pii_profiles (user_guid, google_sub_hash, full_name_enc, phone_enc, phone_verified)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [guid, guid.replaceAll('-', ''), encryptToBuffer('Тест'), phone ? encryptToBuffer(phone) : null, phoneVerified],
   );
   const token = `test_${randomUUID()}`;
   const tokenHash = hashSessionToken(token);
@@ -79,7 +82,7 @@ export async function createUser(options: { canExecute?: boolean; isModerator?: 
   return user;
 }
 
-export const createCustomer = () => createUser({ phone: PHONE });
+export const createCustomer = () => createUser({ phone: PHONE, phoneVerified: true });
 export const createExecutor = () => createUser({ canExecute: true });
 export const createModerator = () => createUser({ isModerator: true });
 
