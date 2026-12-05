@@ -72,6 +72,47 @@ describe('TelegramBotClient', () => {
   });
 });
 
+describe('HttpTelegramBotClient.getUpdates', () => {
+  const ok = (result: unknown) => vi.fn().mockResolvedValue({ status: 200, json: async () => ({ ok: true, result }) });
+
+  it('long poll з offset, timeout 25 і лише message', async () => {
+    const fetchFn = ok([{ update_id: 5 }]);
+    const updates = await new HttpTelegramBotClient('123:abc', fetchFn).getUpdates(5, new AbortController().signal);
+
+    expect(updates).toEqual([{ update_id: 5 }]);
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe('https://api.telegram.org/bot123:abc/getUpdates');
+    expect(JSON.parse(init.body)).toEqual({ offset: 5, timeout: 25, allowed_updates: ['message'] });
+  });
+
+  it('зовнішній AbortSignal перериває запит', async () => {
+    const fetchFn = ok([]);
+    const abort = new AbortController();
+    await new HttpTelegramBotClient('123:abc', fetchFn).getUpdates(0, abort.signal);
+    const { signal } = fetchFn.mock.calls[0]![1];
+
+    expect(signal.aborted).toBe(false);
+    abort.abort();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it.each([
+    ['HTTP 409', vi.fn().mockResolvedValue({ status: 409 })],
+    ['не JSON', vi.fn().mockResolvedValue({ status: 200, json: () => Promise.reject(new Error('bot123:abc')) })],
+    ['мережевий збій', vi.fn().mockRejectedValue(new Error('request to https://api.telegram.org/bot123:abc failed'))],
+  ])('%s → помилка без токена бота', async (_name, fetchFn) => {
+    const client = new HttpTelegramBotClient('123:abc', fetchFn);
+    const error = await client.getUpdates(0, new AbortController().signal).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain('123:abc');
+  });
+
+  it('фабрика: polling використовує HTTP-клієнт', () => {
+    expect(createTelegramBotClient('polling', '123:abc')).toBeInstanceOf(HttpTelegramBotClient);
+  });
+});
+
 describe('POST /webhooks/telegram: секрет і формат відповіді', () => {
   const update = { message: { chat: { id: 7, type: 'private' }, from: { id: 7 }, text: '/start abc' } };
 
@@ -102,6 +143,13 @@ describe('POST /webhooks/telegram: секрет і формат відповід
     expect(handleUpdate).toHaveBeenCalledWith(update);
   });
 
+  it('polling: маршруту вебхука немає, оновлення не приймається', async () => {
+    const res = await call({ secret: '', mode: 'polling' });
+
+    expect(res.statusCode).toBe(404);
+    expect(handleUpdate).not.toHaveBeenCalled();
+  });
+
   it('непідтримуване оновлення → 200 IGNORED', async () => {
     const res = await call({ secret: '', mode: 'mock' }, {}, { edited_message: {} });
 
@@ -118,11 +166,21 @@ describe('Конфігурація Telegram', () => {
     expect(parse({}).success).toBe(true);
   });
 
-  it('webhook вимагає токен і секрет', () => {
-    expect(failedPaths({ TELEGRAM_BOT_MODE: 'webhook' })).toEqual(['TELEGRAM_BOT_TOKEN', 'TELEGRAM_WEBHOOK_SECRET']);
-    expect(
-      parse({ TELEGRAM_BOT_MODE: 'webhook', TELEGRAM_BOT_TOKEN: '1:a', TELEGRAM_WEBHOOK_SECRET: SECRET }).success,
-    ).toBe(true);
+  const realBot = { TELEGRAM_BOT_TOKEN: '1:a', TELEGRAM_BOT_USERNAME: 'my_helper_bot' };
+
+  it("webhook вимагає токен, власне ім'я бота та секрет", () => {
+    expect(failedPaths({ TELEGRAM_BOT_MODE: 'webhook' })).toEqual([
+      'TELEGRAM_BOT_TOKEN',
+      'TELEGRAM_BOT_USERNAME',
+      'TELEGRAM_WEBHOOK_SECRET',
+    ]);
+    expect(parse({ TELEGRAM_BOT_MODE: 'webhook', ...realBot, TELEGRAM_WEBHOOK_SECRET: SECRET }).success).toBe(true);
+  });
+
+  it("polling вимагає токен та ім'я бота, але не секрет (також у production)", () => {
+    expect(failedPaths({ TELEGRAM_BOT_MODE: 'polling' })).toEqual(['TELEGRAM_BOT_TOKEN', 'TELEGRAM_BOT_USERNAME']);
+    expect(parse({ TELEGRAM_BOT_MODE: 'polling', ...realBot }).success).toBe(true);
+    expect(parse({ TELEGRAM_BOT_MODE: 'polling', NODE_ENV: 'production', ...realBot }).success).toBe(true);
   });
 
   it('production вимагає секрет навіть у mock', () => {

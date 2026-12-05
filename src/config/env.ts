@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+/** Заглушка для mock-режиму: зі справжнім ботом посилання на неї вело б на чужий акаунт. */
+const PLACEHOLDER_BOT_USERNAME = 'neighbor_helper_bot';
+
 export const envSchema = z.object({
   // Застосунок
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -67,11 +70,11 @@ export const envSchema = z.object({
     .pipe(z.array(z.enum(['hold', 'capture', 'payout', 'refund']))),
 
   // Telegram-бот підтвердження телефону (ADR_009); порожній рядок = не задано
-  TELEGRAM_BOT_MODE: z.enum(['mock', 'webhook']).default('mock'),
+  TELEGRAM_BOT_MODE: z.enum(['mock', 'polling', 'webhook']).default('mock'),
   TELEGRAM_BOT_USERNAME: z
     .string()
     .regex(/^[A-Za-z0-9_]{5,32}$/, "TELEGRAM_BOT_USERNAME — ім'я бота без @")
-    .default('neighbor_helper_bot'),
+    .default(PLACEHOLDER_BOT_USERNAME),
   TELEGRAM_BOT_TOKEN: z.string().default(''),
   TELEGRAM_WEBHOOK_SECRET: z
     .string()
@@ -81,8 +84,11 @@ export const envSchema = z.object({
   const requireValue = (path: 'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_WEBHOOK_SECRET', message: string) => {
     if (!config[path]) ctx.addIssue({ code: 'custom', path: [path], message });
   };
-  if (config.TELEGRAM_BOT_MODE === 'webhook') {
-    requireValue('TELEGRAM_BOT_TOKEN', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
+  const botMode = config.TELEGRAM_BOT_MODE;
+  if (botMode !== 'mock') {
+    requireValue('TELEGRAM_BOT_TOKEN', `обов'язковий при TELEGRAM_BOT_MODE=${botMode}`);
+  }
+  if (botMode === 'webhook') {
     requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при TELEGRAM_BOT_MODE=webhook");
   }
   // Ключ має відповідати режиму: інакше можна випадково списати справжні гроші
@@ -105,7 +111,8 @@ export const envSchema = z.object({
     }
   }
   // Без секрету будь-хто міг би надіслати вигаданий contact і підтвердити чужий номер
-  if (config.NODE_ENV === 'production') {
+  // У polling маршрут вебхука не реєструється, тож підробляти нічого
+  if (config.NODE_ENV === 'production' && botMode === 'mock') {
     requireValue('TELEGRAM_WEBHOOK_SECRET', "обов'язковий при NODE_ENV=production");
   }
 });

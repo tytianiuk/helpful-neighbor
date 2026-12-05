@@ -73,7 +73,8 @@ describe('мапа стрічки виконавця', () => {
     expect(screen.getByTestId('circle').dataset.radius).toBe('2000');
     // Маркер виконавця не перекриває кліки по дорученнях
     expect(screen.getByRole('button', { name: 'Виконавець' }).dataset.interactive).toBe('false');
-    expect(fakeMap.fitBounds).toHaveBeenCalledTimes(1);
+    // fitBounds викликається в ефекті, який може відстати від появи маркерів
+    await waitFor(() => expect(fakeMap.fitBounds).toHaveBeenCalledTimes(1));
 
     fireEvent.click(markers()[1]!);
     expect(card('Вигуляти пса').getAttribute('aria-current')).toBe('true');

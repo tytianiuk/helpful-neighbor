@@ -11,17 +11,47 @@ export function PhoneVerification({ profile }: { profile: Profile }) {
   const queryClient = useQueryClient();
   const link = useMutation({ mutationFn: meApi.telegramLink });
   const [waiting, setWaiting] = useState(false);
+  const { reset } = link;
+  // У mock-режимі справжнього бота немає, тож переходити нікуди
+  const botUrl = link.data && !link.data.mock ? link.data.bot_url : null;
 
   // Основний сигнал — PHONE_VERIFIED по WebSocket; опитування на випадок обриву
   useEffect(() => {
     if (!waiting || profile.phone_verified) return;
-    const timer = setInterval(() => void queryClient.invalidateQueries({ queryKey: queryKeys.me }), 5_000);
-    const expiry = setTimeout(() => setWaiting(false), (link.data?.expires_in ?? 300) * 1000);
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+    const timer = setInterval(refresh, 5_000);
+    // Повернення з Telegram: таймери у фоновій вкладці сповільнені, тому перевіряємо одразу
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const expiry = setTimeout(
+      () => {
+        setWaiting(false);
+        reset(); // прострочене посилання більше не пропонуємо
+      },
+      (link.data?.expires_in ?? 300) * 1000,
+    );
     return () => {
       clearInterval(timer);
       clearTimeout(expiry);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [waiting, profile.phone_verified, queryClient, link.data]);
+  }, [waiting, profile.phone_verified, queryClient, link.data, reset]);
+
+  function openBot() {
+    // Вкладка відкривається одразу в обробнику кліку: після await браузер її заблокував би
+    const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
+    link.mutate(undefined, {
+      onSuccess: ({ bot_url, mock }) => {
+        setWaiting(true);
+        if (mock) tab?.close();
+        else tab?.location.replace(bot_url);
+      },
+      onError: () => tab?.close(),
+    });
+  }
 
   return (
     <fieldset className="stack">
@@ -31,22 +61,23 @@ export function PhoneVerification({ profile }: { profile: Profile }) {
       ) : (
         <>
           <p className="muted">Потрібне, щоб виконувати доручення. Лише через Telegram-бот.</p>
-          <button
-            type="button"
-            className="button"
-            disabled={link.isPending}
-            onClick={() => link.mutate(undefined, { onSuccess: () => setWaiting(true) })}
-          >
+          <button type="button" className="button" disabled={link.isPending} onClick={openBot}>
             Підтвердити через Telegram
           </button>
-          {link.data && (
-            <a className="button button-secondary" href={link.data.bot_url} target="_blank" rel="noreferrer">
-              Відкрити бота
-            </a>
+          <p className="muted">Відкриється бот: натисніть Start і поділіться номером.</p>
+          {botUrl && (
+            // Запасний шлях, якщо браузер заблокував вкладку
+            <p className="muted">
+              Бот не відкрився?{' '}
+              <a href={botUrl} target="_blank" rel="noreferrer">
+                Відкрити вручну
+              </a>
+            </p>
           )}
+          {link.data?.mock && <p className="muted">Сервер у mock-режимі: справжній бот не підключений.</p>}
           <Notice>{waiting && 'Чекаємо на підтвердження від бота (посилання діє 5 хв)…'}</Notice>
           <ErrorBanner error={link.error} />
-          {DEV_TOOLS && <TelegramDevMock phone={profile.phone} />}
+          {DEV_TOOLS && link.data?.mock && <TelegramDevMock phone={profile.phone} />}
         </>
       )}
     </fieldset>

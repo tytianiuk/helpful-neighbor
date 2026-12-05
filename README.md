@@ -2,7 +2,7 @@
 
 Гіперлокальна платформа мікродоручень (вигул тварин, доставка продуктів, дрібна побутова допомога) у радіусі **2 км**. Проєкт реалізується за підходом **Architecture & Specs as Code**.
 
-**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram у mock-режимі, платіжний шлюз Stripe з офлайн-режимом `mock`) та PWA-клієнт у [`web/`](web/).
+**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram-бота (`mock`, long polling або вебхук), платіжний шлюз Stripe з офлайн-режимом `mock`) та PWA-клієнт у [`web/`](web/).
 
 ## Технологічний стек
 
@@ -30,14 +30,14 @@ src/
 │   ├── payments/  # Payment Saga, черга повторів, адаптер Stripe/mock, вебхуки
 │   ├── disputes/  # Спори
 │   └── realtime/  # WebSocket /ws/v1
-└── workers/       # SearchTimeout, AutoConfirm, PaymentRetry, StaleExecutor
+└── workers/       # SearchTimeout, AutoConfirm, PaymentRetry, StaleExecutor, TelegramPolling
 migrations/        # SQL-міграції
 web/               # PWA-клієнт (окремий npm-пакет)
 ```
 
 Ключові сценарії: замовлення проходить FSM `PENDING_PAYMENT → SEARCHING → ACCEPTED → IN_PROGRESS → PENDING_CONFIRMATION → COMPLETED` (або `CANCELLED` / `DISPUTED`); кошти блокуються, списуються та повертаються через Payment Saga.
 
-**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється, у `production` відхиляється), підключення справжнього Telegram-бота (є HTTP-клієнт `sendMessage`, але бот і `setWebhook` не налаштовані), геосервіс.
+**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється, у `production` відхиляється), геосервіс.
 
 ## Швидкий старт
 
@@ -75,7 +75,7 @@ web/               # PWA-клієнт (окремий npm-пакет)
    npm run dev            # http://localhost:5173
    ```
 
-У dev-режимі доступні вставка Google ID Token і кнопка імітації Telegram-бота (потрібні `TELEGRAM_BOT_MODE=mock` і порожній `TELEGRAM_WEBHOOK_SECRET`). Service Worker працює лише у збірці: `npm run build && npm run preview`. Для двох ролей одночасно потрібні два акаунти в різних профілях браузера. Геолокація та Service Worker на телефоні вимагають HTTPS.
+У dev-режимі доступні вставка Google ID Token і кнопка імітації Telegram-бота: вона з'являється після «Підтвердити через Telegram», лише коли сервер працює з `TELEGRAM_BOT_MODE=mock` (і потребує порожнього `TELEGRAM_WEBHOOK_SECRET`). Service Worker працює лише у збірці: `npm run build && npm run preview`. Для двох ролей одночасно потрібні два акаунти в різних профілях браузера. Геолокація та Service Worker на телефоні вимагають HTTPS.
 
 Перевірки клієнта: `npm run typecheck`, `npm test`, `npm run build`.
 
@@ -111,6 +111,49 @@ curl -X POST http://localhost:3000/api/v1/webhooks/telegram -H "Content-Type: ap
 ```sql
 UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 ```
+
+## Telegram-бот (ADR_009)
+
+| Режим `TELEGRAM_BOT_MODE` | Коли | Що потрібно |
+| :--- | :--- | :--- |
+| `mock` (типовий) | тести, розробка без бота | нічого |
+| `polling` | справжній бот на машині розробника, без публічного HTTPS | токен та ім'я бота |
+| `webhook` | розгорнутий сервер | токен, ім'я бота, секрет, публічний HTTPS |
+
+### Створення бота
+
+У Telegram напишіть [@BotFather](https://t.me/BotFather): `/newbot`, задайте назву та ім'я (закінчується на `bot`). Для розробки створіть **окремий** бот, не продакшенний. Токен є секретом: тримайте його лише в `.env` чи сховищі секретів.
+
+### Локально (`polling`)
+
+1. У `.env`:
+   ```bash
+   TELEGRAM_BOT_MODE=polling
+   TELEGRAM_BOT_TOKEN=<токен від BotFather>
+   TELEGRAM_BOT_USERNAME=<ім'я бота без @>
+   WORKERS_ENABLED=true
+   ```
+2. Перезапустіть бекенд (`npm run dev`) і клієнт.
+3. У профілі натисніть «Підтвердити через Telegram» (бот відкриється в новій вкладці) → **Start** → «Поділитися номером телефону». Статус у застосунку оновиться сам.
+
+Вебхук `/api/v1/webhooks/telegram` у цьому режимі вимкнений. Опитувати бота може лише один процес. `HTTP 409` у логах означає другий процес або зареєстрований вебхук; зняти вебхук:
+
+```bash
+curl "https://api.telegram.org/bot<токен>/deleteWebhook"
+```
+
+### Продакшен (`webhook`)
+
+1. Задайте `TELEGRAM_BOT_MODE=webhook`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` і `TELEGRAM_WEBHOOK_SECRET` (наприклад, `openssl rand -hex 32`).
+2. Після запуску сервера один раз зареєструйте вебхук (потрібен HTTPS із дійсним сертифікатом):
+   ```bash
+   curl "https://api.telegram.org/bot<токен>/setWebhook" \
+     -H "Content-Type: application/json" \
+     -d '{"url":"https://<домен>/api/v1/webhooks/telegram","secret_token":"<TELEGRAM_WEBHOOK_SECRET>","allowed_updates":["message"]}'
+   ```
+3. Перевірте: `curl "https://api.telegram.org/bot<токен>/getWebhookInfo"`.
+
+Telegram передає секрет у заголовку `X-Telegram-Bot-Api-Secret-Token`; запит без нього отримує `401`.
 
 ## Платежі (ADR_013)
 
@@ -160,10 +203,10 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 | `PII_ENCRYPTION_KEY` | Ключ AES-256-GCM (64 hex-символи) | **замінити** |
 | `GOOGLE_SUB_HASH_PEPPER`, `PHONE_HASH_PEPPER` | Секрети для хешів пошуку | **замінити** |
 | `GOOGLE_CLIENT_ID` | OAuth-клієнт Google | **замінити** |
-| `TELEGRAM_BOT_MODE` | `mock` (без запитів до Telegram) або `webhook` | `mock` |
-| `TELEGRAM_BOT_USERNAME` | Ім'я бота для посилання | `neighbor_helper_bot` |
-| `TELEGRAM_BOT_TOKEN` | Токен Bot API; обов'язковий у `webhook` | порожньо |
-| `TELEGRAM_WEBHOOK_SECRET` | Секрет вебхука; обов'язковий у `webhook` та `production` | порожньо |
+| `TELEGRAM_BOT_MODE` | `mock` (без запитів до Telegram), `polling` або `webhook` | `mock` |
+| `TELEGRAM_BOT_USERNAME` | Ім'я бота без `@`; у `polling` і `webhook` – ваш бот, не заглушка | `neighbor_helper_bot` |
+| `TELEGRAM_BOT_TOKEN` | Токен від @BotFather; обов'язковий у `polling` і `webhook` | порожньо |
+| `TELEGRAM_WEBHOOK_SECRET` | Секрет вебхука; обов'язковий у `webhook`, а в `production` також у `mock` | порожньо |
 | `PAYMENT_GATEWAY_MODE` | `mock`, `sandbox` або `production` | `mock` |
 | `PAYMENT_GATEWAY_URL`, `PAYMENT_GATEWAY_SECRET` | API Stripe та secret key | `https://api.stripe.com`, порожньо |
 | `PAYMENT_WEBHOOK_SECRET` | Signing secret вебхука | порожньо |

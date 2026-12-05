@@ -50,6 +50,8 @@ export interface TelegramLink {
   bot_url: string;
   token: string;
   expires_in: number;
+  /** true — TELEGRAM_BOT_MODE=mock: справжнього бота немає. */
+  mock: boolean;
 }
 
 export interface PrivateDetails {

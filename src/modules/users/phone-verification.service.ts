@@ -69,6 +69,7 @@ export class PhoneVerificationService {
       bot_url: `https://t.me/${env.TELEGRAM_BOT_USERNAME}?start=${token}`,
       token,
       expires_in: VERIFICATION_TTL_SECONDS,
+      mock: env.TELEGRAM_BOT_MODE === 'mock',
     };
   }
 
@@ -90,7 +91,7 @@ export class PhoneVerificationService {
     await this.keys.saveChat(chatId, userGuid);
     await this.reply(
       chatId,
-      'Щоб підтвердити номер телефону, натисніть кнопку нижче. ' +
+      'Вітаємо в «Сусід-помічнику»! Щоб підтвердити номер телефону, натисніть кнопку нижче. ' +
         'Робіть це, лише якщо ви самі щойно запросили підтвердження в застосунку: ' +
         'не відкривайте чужих посилань.',
       CONTACT_KEYBOARD,
@@ -140,7 +141,7 @@ export class PhoneVerificationService {
       type: 'PHONE_VERIFIED',
       payload: { phone: maskPhone(phone), phone_verified: true, can_execute: true },
     });
-    await this.reply(chatId, 'Номер телефону підтверджено. Поверніться до застосунку.', REMOVE_KEYBOARD);
+    await this.reply(chatId, 'Номер телефону успішно підтверджено! Поверніться в застосунок.', REMOVE_KEYBOARD);
     return 'VERIFIED';
   }
 

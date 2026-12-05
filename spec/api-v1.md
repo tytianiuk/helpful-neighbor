@@ -163,12 +163,15 @@
   {
     "bot_url": "https://t.me/neighbor_helper_bot?start=Qm9nU2VjcmV0VG9rZW4xMjM0NTY3ODkwYWJj",
     "token": "Qm9nU2VjcmV0VG9rZW4xMjM0NTY3ODkwYWJj",
-    "expires_in": 300
+    "expires_in": 300,
+    "mock": false
   }
   ```
 
+* `mock = true` лише при `TELEGRAM_BOT_MODE=mock`: справжнього бота немає, і клієнт не пропонує перехід за `bot_url`.
+
 #### `POST /api/v1/webhooks/telegram`
-Приймає оновлення Telegram Bot API. Автентифікації сесією немає. Якщо задано `TELEGRAM_WEBHOOK_SECRET`, заголовок `X-Telegram-Bot-Api-Secret-Token` має збігатися, інакше `401 UNAUTHORIZED`. Секрет обов'язковий при `TELEGRAM_BOT_MODE=webhook` та `NODE_ENV=production`.
+Приймає оновлення Telegram Bot API. Маршрут існує лише при `TELEGRAM_BOT_MODE=mock` або `webhook`; у `polling` – `404` (ті самі оновлення сервер забирає через `getUpdates`). Автентифікації сесією немає. Якщо задано `TELEGRAM_WEBHOOK_SECRET`, заголовок `X-Telegram-Bot-Api-Secret-Token` має збігатися, інакше `401 UNAUTHORIZED`. Секрет обов'язковий при `TELEGRAM_BOT_MODE=webhook`, а в `production` також при `mock`.
 
 * **Крок 1 – `/start <token>`** (токен одноразовий; бот відповідає клавіатурою з `request_contact: true`):
   ```json

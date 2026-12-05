@@ -93,10 +93,10 @@ flowchart TB
 
     oauth["<b>OAuth</b><br/><small>Google ID Token</small>"]
     payment["<b>Платіжний шлюз</b><br/><small>Stripe (mock / sandbox / production)</small>"]
-    telegram["<b>Telegram Bot API</b><br/><small>Зараз mock-клієнт</small>"]
+    telegram["<b>Telegram Bot API</b><br/><small>mock, long polling або вебхук</small>"]
 
     telegram -->|"Вебхук /webhooks/telegram"| api
-    api -->|"sendMessage"| telegram
+    api -->|"sendMessage, getUpdates (polling)"| telegram
     pwa -.->|"Посилання на бот"| telegram
     pwa <-->|"REST /api/v1"| api
     pwa <-->|"WSS /ws/v1"| ws

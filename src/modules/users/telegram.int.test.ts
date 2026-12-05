@@ -7,6 +7,7 @@ import { redis } from '../../shared/redis/client.js';
 import { app, createUser, HERE, setupIntegration, type TestUser } from '../../test/int-helpers.js';
 import { telegramBotClient, type MockTelegramBotClient } from './telegram-bot.client.js';
 import { usersService } from './users.service.js';
+import { TelegramPollingWorker } from '../../workers/telegram-polling.worker.js';
 
 setupIntegration();
 
@@ -64,7 +65,8 @@ describe('POST /me/phone/telegram-link', () => {
     const res = await link(user);
 
     expect(res.statusCode).toBe(200);
-    const { bot_url, token, expires_in } = res.json();
+    const { bot_url, token, expires_in, mock } = res.json();
+    expect(mock).toBe(true);
     expect(token).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(bot_url).toBe(`https://t.me/neighbor_helper_bot?start=${token}`);
     expect(expires_in).toBe(300);
@@ -93,7 +95,12 @@ describe('/start <token>', () => {
 
     expect(await redis.get(`tg_chat:${chatId}`)).toBe(user.guid);
     expect(await redis.ttl(`tg_chat:${chatId}`)).toBeGreaterThan(290);
-    expect(sentTo(chatId).at(-1)!.replyMarkup).toMatchObject({ keyboard: [[{ request_contact: true }]] });
+    expect(sentTo(chatId).at(-1)!.text).toContain('Вітаємо');
+    expect(sentTo(chatId).at(-1)!.replyMarkup).toMatchObject({
+      keyboard: [[{ request_contact: true }]],
+      resize_keyboard: true,
+      one_time_keyboard: true,
+    });
   });
 
   it('токен одноразовий; невідомий або відсутній токен відхиляється', async () => {
@@ -135,7 +142,10 @@ describe('message.contact', () => {
     expect(row.phone_hash).toBe(hashPhone('+380671112233'));
     expect(row).toMatchObject({ phone_verified: true, can_execute: true });
     expect(await redis.exists(`tg_chat:${chatId}`)).toBe(0);
-    expect(sentTo(chatId).at(-1)!.replyMarkup).toEqual({ remove_keyboard: true });
+    expect(sentTo(chatId).at(-1)).toMatchObject({
+      text: 'Номер телефону успішно підтверджено! Поверніться в застосунок.',
+      replyMarkup: { remove_keyboard: true },
+    });
 
     await vi.waitFor(() =>
       expect(events).toEqual([
@@ -203,5 +213,33 @@ describe('message.contact', () => {
     expect((await contact(chatId, '+380676667788')).result).toBe('ACCOUNT_UNAVAILABLE');
     const profiles = await pool.query('SELECT 1 FROM pii_profiles WHERE user_guid = $1', [user.guid]);
     expect(profiles.rowCount).toBe(0);
+  });
+});
+
+describe('long polling', () => {
+  it('/start і contact із getUpdates проходять той самий обробник і підтверджують номер', async () => {
+    const user = await createUser();
+    const { token } = (await link(user)).json();
+    const chatId = newChat();
+    const message = { chat: { id: chatId, type: 'private' }, from: { id: chatId } };
+    const batches = [
+      [{ update_id: 1, message: { ...message, text: `/start ${token}` } }],
+      [{ update_id: 2, message: { ...message, contact: { phone_number: '380677778899', user_id: chatId } } }],
+    ];
+    const worker = new TelegramPollingWorker({
+      getUpdates: (_offset, signal) => {
+        const next = batches.shift();
+        if (next) return Promise.resolve(next);
+        return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      },
+    });
+
+    worker.start();
+    try {
+      await vi.waitFor(async () => expect(await dbPhone(user)).toMatchObject({ phone_verified: true, can_execute: true }));
+    } finally {
+      await worker.stop();
+    }
+    expect(decryptFromBuffer((await dbPhone(user)).phone_enc)).toBe('+380677778899');
   });
 });
