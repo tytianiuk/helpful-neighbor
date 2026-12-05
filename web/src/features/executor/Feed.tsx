@@ -1,43 +1,34 @@
-import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ordersApi } from '../../api/endpoints';
 import { ApiError } from '../../api/errors';
 import type { NearbyOrder } from '../../api/types';
-import { ErrorBanner, Notice, useNow } from '../../components/ui';
+import { ErrorBanner, Notice } from '../../components/ui';
 import type { Point } from '../../geo/presets';
 import { formatDistance, formatRemaining } from '../../lib/format';
 import { CATEGORY_LABELS } from '../../lib/labels';
 import { formatMoney } from '../../lib/money';
-import { queryKeys } from '../../lib/query-keys';
 import { mutationQueue } from '../../offline/queue';
 import { useQueue } from '../../offline/useQueue';
 import { removeFromFeed } from '../../realtime/apply-event';
+import { useNearbyFeed } from './useNearbyFeed';
 
-// Скасування і тайм-аут пошуку не мають подій (ADR_011), тому стрічка перечитується
-const REFRESH_MS = 30_000;
-
-export function Feed({ position }: { position: Point }) {
+/** selected — новий об'єкт на кожен клік по маркеру, щоб повторний клік знову прокрутив до картки. */
+export function Feed({ position, selected }: { position: Point; selected?: { id: string } | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const queue = useQueue();
-  const now = useNow();
   const [error, setError] = useState<unknown>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  // ~100 м: тремтіння GPS не повинно перезапитувати стрічку
-  const lat = Number(position.lat.toFixed(3));
-  const lng = Number(position.lng.toFixed(3));
+  const { feed, items, now } = useNearbyFeed(position);
+  const cards = useRef(new Map<string, HTMLLIElement>());
 
-  const feed = useQuery({
-    queryKey: [...queryKeys.feed, lat, lng],
-    queryFn: () => ordersApi.nearby(lat, lng),
-    refetchInterval: REFRESH_MS,
-    placeholderData: keepPreviousData,
-  });
-
-  const items = (feed.data?.items ?? []).filter(
-    (item) => !item.search_expires_at || Date.parse(item.search_expires_at) > now,
-  );
+  useEffect(() => {
+    const card = selected && cards.current.get(selected.id);
+    if (!card) return;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [selected]);
 
   async function accept(order: NearbyOrder) {
     setBusyId(order.id);
@@ -68,7 +59,16 @@ export function Feed({ position }: { position: Point }) {
         {items.map((item) => {
           const queued = queue.some((q) => q.orderId === item.id && q.action === 'accept' && q.state !== 'failed');
           return (
-            <li key={item.id} className="card">
+            <li
+              key={item.id}
+              ref={(node) => {
+                if (node) cards.current.set(item.id, node);
+                else cards.current.delete(item.id);
+              }}
+              tabIndex={-1}
+              aria-current={selected?.id === item.id || undefined}
+              className={selected?.id === item.id ? 'card card-selected' : 'card'}
+            >
               <div className="row between">
                 <strong>{CATEGORY_LABELS[item.category]}</strong>
                 <span className="muted">{formatDistance(item.distance_meters)}</span>

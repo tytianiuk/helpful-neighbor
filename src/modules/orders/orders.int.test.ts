@@ -198,7 +198,13 @@ describe('Доступ до PII', () => {
     expect((await get(executor, `/orders/${id}`)).statusCode).toBe(403);
     expect(await details(customer)).toBeNull();
 
-    await post(executor, `/orders/${id}/accept`);
+    // Округлена точка — лише учасникам: у відповіді accept, картці та списку
+    const point = { approx_lat: 50.451, approx_lng: 30.521 };
+    const accepted = await post(executor, `/orders/${id}/accept`);
+    expect(accepted.json()).toMatchObject(point);
+    expect((await get(customer, `/orders/${id}`)).json()).toMatchObject(point);
+    expect((await get(executor, '/orders?role=executor&status=active')).json().items[0]).toMatchObject(point);
+    expect((await get(stranger, `/orders/${id}`)).body).not.toContain('approx_lat');
     expect(await details(executor)).toEqual(visible);
     expect(await details(customer)).toBeNull();
     expect((await get(stranger, `/orders/${id}`)).statusCode).toBe(403);

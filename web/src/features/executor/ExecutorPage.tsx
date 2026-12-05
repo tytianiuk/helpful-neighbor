@@ -5,6 +5,7 @@ import { LocationPicker } from '../../components/LocationPicker';
 import { ErrorBanner } from '../../components/ui';
 import { useOrderList } from '../orders/hooks';
 import { OrderList } from '../orders/OrderList';
+import { ExecutorMap } from './ExecutorMap';
 import { Feed } from './Feed';
 import { usePresence } from './PresenceProvider';
 
@@ -12,6 +13,7 @@ export function ExecutorPage() {
   const { user } = useAuth();
   const presence = usePresence();
   const [showHistory, setShowHistory] = useState(false);
+  const [selected, setSelected] = useState<{ id: string } | null>(null);
   const active = useOrderList('executor', 'active');
   const history = useOrderList('executor', 'history');
 
@@ -45,6 +47,7 @@ export function ExecutorPage() {
             onSelect={presence.setManual}
             onGps={presence.useGps}
             gpsActive={presence.source === 'gps'}
+            withMap={false}
           />
           {presence.online && <p className="muted">Тримайте застосунок відкритим: у фоні координати не передаються.</p>}
         </>
@@ -58,7 +61,17 @@ export function ExecutorPage() {
       )}
       <ErrorBanner error={active.error} />
 
-      {user?.can_execute && presence.online && presence.position && <Feed position={presence.position} />}
+      {user?.can_execute && presence.position && (
+        <ExecutorMap
+          position={presence.position}
+          online={presence.online}
+          selectedId={selected?.id}
+          onSelect={(id) => setSelected({ id })}
+        />
+      )}
+      {user?.can_execute && presence.online && presence.position && (
+        <Feed position={presence.position} selected={selected} />
+      )}
 
       <button type="button" className="chip" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
         Історія виконаних

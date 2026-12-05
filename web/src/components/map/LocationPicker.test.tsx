@@ -1,0 +1,84 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Point } from '../../geo/presets';
+import { clickMap, dragMarker, failTile, fakeMap, resetMap } from '../../test/leaflet.mock';
+import { LocationPicker } from '../LocationPicker';
+
+const GPS = { lat: 50.46, lng: 30.51 };
+const onSelect = vi.fn();
+
+function Picker() {
+  const [point, setPoint] = useState<Point | null>(null);
+  const select = (next: Point) => {
+    onSelect(next);
+    setPoint(next);
+  };
+  return <LocationPicker value={point} onSelect={select} onGps={() => select({ ...GPS })} />;
+}
+
+const marker = () => screen.queryByRole('button', { name: 'Точка замовлення' });
+
+beforeEach(() => {
+  resetMap();
+  onSelect.mockClear();
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('вибір точки на мапі', () => {
+  it('клік ставить маркер, перетягування переносить; вид не смикається', () => {
+    render(<Picker />);
+    expect(marker()).toBeNull();
+
+    act(() => void clickMap(50.45, 30.52));
+    expect(onSelect).toHaveBeenLastCalledWith({ lat: 50.45, lng: 30.52 });
+    expect(marker()!.dataset.position).toBe('50.45,30.52');
+
+    act(() => void dragMarker('Точка замовлення', 50.47, 30.49));
+    expect(onSelect).toHaveBeenLastCalledWith({ lat: 50.47, lng: 30.49 });
+    expect(screen.getByText('Обрано: 50.4700, 30.4900')).toBeTruthy();
+    expect(fakeMap.flyTo).not.toHaveBeenCalled();
+  });
+
+  it('координати поза межами бекенду ігноруються', () => {
+    render(<Picker />);
+    act(() => void clickMap(89, 30));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('пресет і «Моя геолокація» перелітають на нову точку, зокрема повторно', () => {
+    render(<Picker />);
+    fireEvent.change(screen.getByLabelText('Район Києва'), { target: { value: 'kpi' } });
+    expect(fakeMap.flyTo).toHaveBeenLastCalledWith([50.4488, 30.4572], 16);
+
+    const gps = screen.getByRole('button', { name: 'Моя геолокація' });
+    fireEvent.click(gps);
+    fireEvent.click(gps);
+    expect(fakeMap.flyTo).toHaveBeenLastCalledWith([GPS.lat, GPS.lng], 16);
+    expect(fakeMap.flyTo).toHaveBeenCalledTimes(3);
+  });
+
+  it('без обраної точки центрується на користувачі, але точку не обирає', async () => {
+    vi.stubGlobal('navigator', {
+      onLine: true,
+      geolocation: {
+        getCurrentPosition: (ok: PositionCallback) =>
+          ok({ coords: { latitude: 50.5, longitude: 30.6 } } as GeolocationPosition),
+      },
+    });
+    await act(async () => void render(<Picker />));
+    expect(fakeMap.setView).toHaveBeenCalledWith([50.5, 30.6], 16);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('без тайлів показує пояснення, а вибір точки працює', () => {
+    render(<Picker />);
+    act(() => void failTile());
+    expect(screen.getByText('Зображення мапи недоступне без мережі.')).toBeTruthy();
+    act(() => void clickMap(50.45, 30.52));
+    expect(marker()).toBeTruthy();
+  });
+});

@@ -1,8 +1,13 @@
 import { Link, useParams } from 'react-router-dom';
+import type { OrderStatus } from '../../api/types';
 import { Countdown, ErrorBanner, Notice } from '../../components/ui';
 import { useOrder, useOrderActions } from '../orders/hooks';
 import { OrderSummary } from '../orders/OrderList';
 import { ExecutorActions } from './ExecutorActions';
+import { ExecutorOrderMap } from './ExecutorOrderMap';
+
+// Ті самі стани, у яких виконавець бачить адресу
+const MAP_STATUSES: OrderStatus[] = ['ACCEPTED', 'IN_PROGRESS', 'PENDING_CONFIRMATION'];
 
 export function ExecutorOrderPage() {
   const { id = '' } = useParams();
@@ -30,6 +35,7 @@ export function ExecutorOrderPage() {
               </dd>
             </dl>
           )}
+          {MAP_STATUSES.includes(order.status) && <ExecutorOrderMap order={order} />}
           {order.status === 'PENDING_CONFIRMATION' && order.confirm_deadline_at && (
             <Countdown until={order.confirm_deadline_at} label="Замовник має відповісти за" />
           )}

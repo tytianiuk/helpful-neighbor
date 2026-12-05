@@ -56,6 +56,9 @@ export interface Order {
   description: string;
   reward_amount: number;
   status: OrderStatus;
+  /** Округлені до ~100 м. Лише в пам'яті: в офлайн-знімок не потрапляють. */
+  approx_lat?: number;
+  approx_lng?: number;
   photo_url: string | null;
   private_details: PrivateDetails | null;
   confirm_deadline_at: string | null;
@@ -83,6 +86,9 @@ export interface NearbyOrder {
   category: OrderCategory;
   reward_amount: number;
   distance_meters: number;
+  /** Немає в картці з NEW_NEARBY_ORDER, доки стрічку не перечитано. */
+  approx_lat?: number;
+  approx_lng?: number;
   /** null — картка щойно з NEW_NEARBY_ORDER, опис ще не перечитано. */
   description: string | null;
   search_expires_at: string | null;

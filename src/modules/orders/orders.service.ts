@@ -62,6 +62,9 @@ export interface OrderDto {
   description: string;
   reward_amount: number;
   status: OrderStatus;
+  /** Округлені до ~100 м. */
+  approx_lat: number;
+  approx_lng: number;
   photo_url: string | null;
   private_details: PrivateDetailsDto | null;
   confirm_deadline_at: string | null;
@@ -96,6 +99,8 @@ function toOrderDto(order: OrderRow): OrderDto {
     description: order.description,
     reward_amount: order.reward_amount,
     status: order.status,
+    approx_lat: order.approx_lat,
+    approx_lng: order.approx_lng,
     photo_url: null,
     private_details: null,
     confirm_deadline_at: iso(order.confirm_deadline_at),

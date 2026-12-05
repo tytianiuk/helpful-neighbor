@@ -1,8 +1,16 @@
 import { useState } from 'react';
 import { isValidPoint, KYIV_PRESETS, type Point } from '../geo/presets';
+import { MapPicker } from './map/MapPicker';
 
-/** Координати: пресет Києва, геолокація пристрою або ручне введення. */
-export function LocationPicker(props: { value: Point | null; onSelect(point: Point): void; onGps(): void; gpsActive?: boolean }) {
+/** Координати: мапа, пресет Києва, геолокація пристрою або ручне введення. */
+export function LocationPicker(props: {
+  value: Point | null;
+  onSelect(point: Point): void;
+  onGps(): void;
+  gpsActive?: boolean;
+  /** false — на екрані вже є інша мапа. */
+  withMap?: boolean;
+}) {
   const [lat, setLat] = useState('');
   const [lng, setLng] = useState('');
   const manual = { lat: Number(lat.replace(',', '.')), lng: Number(lng.replace(',', '.')) };
@@ -11,6 +19,12 @@ export function LocationPicker(props: { value: Point | null; onSelect(point: Poi
   return (
     <fieldset className="stack">
       <legend>Точка на мапі</legend>
+      {props.withMap !== false && (
+        <>
+          <MapPicker value={props.value} onSelect={props.onSelect} />
+          <p className="muted">Торкніться мапи або перетягніть маркер.</p>
+        </>
+      )}
       <label>
         Район Києва
         <select
@@ -29,7 +43,7 @@ export function LocationPicker(props: { value: Point | null; onSelect(point: Poi
         </select>
       </label>
       <button type="button" className="button button-secondary" aria-pressed={props.gpsActive} onClick={props.onGps}>
-        {props.gpsActive ? '✓ Відстежую моє місцезнаходження' : 'Моє місцезнаходження'}
+        {props.gpsActive ? '✓ Відстежую мою геолокацію' : 'Моя геолокація'}
       </button>
       <details>
         <summary>Ввести координати вручну</summary>

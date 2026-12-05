@@ -16,6 +16,13 @@ export const KYIV_PRESETS: Preset[] = [
   { id: 'pozniaky', label: 'Позняки', lat: 50.3982, lng: 30.6344 },
 ];
 
+export const KYIV_CENTER: Point = { lat: 50.4501, lng: 30.5234 };
+
+/** Округлена точка замовлення; її немає в офлайн-знімку та в картці з NEW_NEARBY_ORDER. */
+export function pointOf({ approx_lat, approx_lng }: { approx_lat?: number; approx_lng?: number }): Point | null {
+  return approx_lat === undefined || approx_lng === undefined ? null : { lat: approx_lat, lng: approx_lng };
+}
+
 /** Межі координат бекенду (Redis GEO). */
 export function isValidPoint({ lat, lng }: Point): boolean {
   return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 85.05112878 && Math.abs(lng) <= 180;

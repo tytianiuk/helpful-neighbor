@@ -104,6 +104,13 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
 .badge-completed { background: var(--info-bg); }
 .badge-cancelled, .badge-disputed { background: var(--error-bg); }
 
+/* Панелі Leaflet мають z-index до 1000: ізоляція не дає їм перекрити шапку, меню й діалоги */
+.map-wrap { position: relative; z-index: 0; isolation: isolate; }
+.map { height: 16rem; width: 100%; border-radius: 8px; }
+.map.leaflet-container .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; }
+.map-marker svg { display: block; }
+.card-selected { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); }
+
 .photo { width: 100%; max-height: 60dvh; object-fit: contain; border-radius: 8px; background: #e7ebe8; }
 .overlay { position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / 0.5); display: flex; align-items: flex-end; justify-content: center; padding: 0.75rem; }
 .dialog { width: 100%; max-width: 28rem; max-height: 90dvh; overflow: auto; }
