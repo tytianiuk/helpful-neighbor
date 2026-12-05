@@ -74,7 +74,7 @@ config:
 flowchart TB
     subgraph System ["Система «Сусід-помічник»"]
         direction TB
-        pwa["<b>PWA Web Client</b><br/><small>React, Vite, TypeScript, IndexedDB<br/>(наступний етап)</small>"]
+        pwa["<b>PWA Web Client</b><br/><small>React, Vite, TypeScript<br/>Service Worker, IndexedDB</small>"]
 
         subgraph Monolith ["Backend Monolith (один процес Node.js)"]
             direction LR

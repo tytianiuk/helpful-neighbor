@@ -2,7 +2,7 @@
 
 Гіперлокальна платформа мікродоручень (вигул тварин, доставка продуктів, дрібна побутова допомога) у радіусі **2 км**. Проєкт реалізується за підходом **Architecture & Specs as Code**.
 
-**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram у mock-режимі). PWA-клієнт — наступний етап.
+**Стан:** реалізовано бекенд (REST `/api/v1`, WebSocket `/ws/v1`, фонові воркери, підтвердження телефону через Telegram у mock-режимі) та PWA-клієнт у [`web/`](web/).
 
 ## Технологічний стек
 
@@ -13,7 +13,7 @@
 | In-Memory | Redis 7 (`ioredis`): сесії, геопозиції виконавців, черга повторів платежів |
 | Object Storage | AWS S3 / LocalStack, Presigned URL |
 | Тести | Vitest |
-| Frontend (план) | React, Vite, TypeScript, PWA з офлайн-чергою в IndexedDB |
+| Frontend | React, Vite, TypeScript, PWA з офлайн-чергою в IndexedDB |
 
 ## Огляд архітектури
 
@@ -32,6 +32,7 @@ src/
 │   └── realtime/  # WebSocket /ws/v1
 └── workers/       # SearchTimeout, AutoConfirm, PaymentRetry, StaleExecutor
 migrations/        # SQL-міграції
+web/               # PWA-клієнт (окремий npm-пакет)
 ```
 
 Ключові сценарії: замовлення проходить FSM `PENDING_PAYMENT → SEARCHING → ACCEPTED → IN_PROGRESS → PENDING_CONFIRMATION → COMPLETED` (або `CANCELLED` / `DISPUTED`); кошти блокуються, списуються та повертаються через Payment Saga.
@@ -61,6 +62,22 @@ migrations/        # SQL-міграції
    npm run dev
    curl http://localhost:3000/health
    ```
+
+### PWA-клієнт
+
+1. У `.env` бекенду `APP_URL=http://localhost:5173` (origin клієнта в CORS S3-бакета). Після зміни виконайте `docker compose up s3-init` і перезапустіть бекенд.
+2. У Google Cloud Console додайте `http://localhost:5173` в **Authorized JavaScript origins** вашого OAuth-клієнта.
+3. Налаштуйте та запустіть клієнт:
+   ```bash
+   cd web
+   cp .env.example .env   # VITE_GOOGLE_CLIENT_ID = GOOGLE_CLIENT_ID бекенду
+   npm install
+   npm run dev            # http://localhost:5173
+   ```
+
+У dev-режимі доступні вставка Google ID Token і кнопка імітації Telegram-бота (потрібні `TELEGRAM_BOT_MODE=mock` і порожній `TELEGRAM_WEBHOOK_SECRET`). Service Worker працює лише у збірці: `npm run build && npm run preview`. Для двох ролей одночасно потрібні два акаунти в різних профілях браузера. Геолокація та Service Worker на телефоні вимагають HTTPS.
+
+Перевірки клієнта: `npm run typecheck`, `npm test`, `npm run build`.
 
 ### Тести та збірка
 
@@ -102,7 +119,7 @@ UPDATE users SET is_moderator = TRUE WHERE user_guid = '<guid>';
 | Змінна | Призначення | Значення в шаблоні |
 | :--- | :--- | :--- |
 | `NODE_ENV`, `PORT` | Режим і порт сервера | `development`, `3000` |
-| `APP_URL` | Origin фронтенду для CORS (API в `production`, S3) | `http://localhost:3000` |
+| `APP_URL` | Origin фронтенду для CORS (API в `production`, S3) | `http://localhost:5173` |
 | `WORKERS_ENABLED` | Запуск усіх фонових воркерів, зокрема `StaleExecutorWorker` | `true` |
 | `DATABASE_URL` | Підключення до PostgreSQL | локальний контейнер |
 | `REDIS_URL` | Підключення до Redis | `redis://localhost:6379` |

@@ -1,0 +1,69 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../../auth/AuthProvider';
+import { LocationPicker } from '../../components/LocationPicker';
+import { ErrorBanner } from '../../components/ui';
+import { useOrderList } from '../orders/hooks';
+import { OrderList } from '../orders/OrderList';
+import { Feed } from './Feed';
+import { usePresence } from './PresenceProvider';
+
+export function ExecutorPage() {
+  const { user } = useAuth();
+  const presence = usePresence();
+  const [showHistory, setShowHistory] = useState(false);
+  const active = useOrderList('executor', 'active');
+  const history = useOrderList('executor', 'history');
+
+  return (
+    <section className="stack">
+      <h1>Виконавець</h1>
+
+      {!user?.can_execute ? (
+        <div className="card">
+          <p>Щоб виходити на лінію, підтвердіть номер телефону через Telegram.</p>
+          <Link to="/profile" className="button">
+            Підтвердити телефон
+          </Link>
+        </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            className={presence.online ? 'switch switch-on' : 'switch'}
+            role="switch"
+            aria-checked={presence.online}
+            disabled={presence.busy || (!presence.online && !presence.position)}
+            onClick={() => void (presence.online ? presence.goOffline() : presence.goOnline())}
+          >
+            <span>{presence.online ? 'На лінії' : 'Офлайн'}</span>
+            <span aria-hidden="true">{presence.online ? '●' : '○'}</span>
+          </button>
+          <ErrorBanner error={presence.error} />
+          <LocationPicker
+            value={presence.position}
+            onSelect={presence.setManual}
+            onGps={presence.useGps}
+            gpsActive={presence.source === 'gps'}
+          />
+          {presence.online && <p className="muted">Тримайте застосунок відкритим: у фоні координати не передаються.</p>}
+        </>
+      )}
+
+      {active.items.length > 0 && (
+        <>
+          <h2>Мої активні</h2>
+          <OrderList items={active.items} basePath="/executor/orders" />
+        </>
+      )}
+      <ErrorBanner error={active.error} />
+
+      {user?.can_execute && presence.online && presence.position && <Feed position={presence.position} />}
+
+      <button type="button" className="chip" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
+        Історія виконаних
+      </button>
+      {showHistory && <OrderList items={history.items} basePath="/executor/orders" />}
+    </section>
+  );
+}
