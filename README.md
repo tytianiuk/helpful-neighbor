@@ -29,7 +29,8 @@ src/
 │   ├── orders/    # FSM, замовлення, присутність виконавця, пошук поблизу
 │   ├── payments/  # Payment Saga, черга повторів, адаптер Stripe/mock, вебхуки
 │   ├── disputes/  # Спори
-│   └── realtime/  # WebSocket /ws/v1
+│   ├── realtime/  # WebSocket /ws/v1
+│   └── geo/       # Зворотне геокодування (Nominatim), GET /api/v1/geo/reverse
 └── workers/       # SearchTimeout, AutoConfirm, PaymentRetry, StaleExecutor, TelegramPolling
 migrations/        # SQL-міграції
 web/               # PWA-клієнт (окремий npm-пакет)
@@ -37,7 +38,7 @@ web/               # PWA-клієнт (окремий npm-пакет)
 
 Ключові сценарії: замовлення проходить FSM `PENDING_PAYMENT → SEARCHING → ACCEPTED → IN_PROGRESS → PENDING_CONFIRMATION → COMPLETED` (або `CANCELLED` / `DISPUTED`); кошти блокуються, списуються та повертаються через Payment Saga.
 
-**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється, у `production` відхиляється), пряме геокодування та маршрути.
+**Ще не реалізовано:** виплати виконавцям через Stripe Connect (`PAYOUT` симулюється у `mock` і `sandbox`, у `production` відхиляється).
 
 ## Швидкий старт
 
@@ -216,9 +217,9 @@ Telegram передає секрет у заголовку `X-Telegram-Bot-Api-S
 
 ## Правила для ШІ-асистентів та розробників
 
-1. Перед генерацією схеми БД, API або бізнес-логіки обов'язково прочитай [`spec/nfr.md`](spec/nfr.md), [`spec/architecture-c4.md`](spec/architecture-c4.md) та відповідні ADR із [`spec/adr/`](spec/adr/) (`ADR_001`–`ADR_013`).
+1. Перед генерацією схеми БД, API або бізнес-логіки обов'язково прочитай [`spec/nfr.md`](spec/nfr.md), [`spec/architecture-c4.md`](spec/architecture-c4.md) та відповідні ADR із [`spec/adr/`](spec/adr/) (`ADR_001`–`ADR_014`).
 2. Дотримуйся принципу **еволюційного моноліту**: не додавай мікросервіси, брокери повідомлень або додаткові СУБД, якщо навантаження не перевищує поріг масштабування з `spec/nfr.md`.
-3. Будь-які зміни в стеку, протоколах або структурі зберігання даних фіксуй новим ADR у `spec/adr/` (`ADR_014_...` і далі).
+3. Будь-які зміни в стеку, протоколах або структурі зберігання даних фіксуй новим ADR у `spec/adr/` (`ADR_015_...` і далі).
 
 Детальні інструкції для ШІ-розробника: [`CLAUDE.md`](CLAUDE.md).
 
@@ -252,3 +253,4 @@ Telegram передає секрет у заголовку `X-Telegram-Bot-Api-S
 | [ADR_011](spec/adr/ADR_011_Realtime_WebSocket.md) | WebSocket `/ws/v1` |
 | [ADR_012](spec/adr/ADR_012_API_Protocol.md) | REST + JSON |
 | [ADR_013](spec/adr/ADR_013_Payment_Gateway.md) | Stripe: режими, вебхуки, симульований `PAYOUT` |
+| [ADR_014](spec/adr/ADR_014_Reverse_Geocoding.md) | Зворотне геокодування через бекенд-проксі (Nominatim) |
