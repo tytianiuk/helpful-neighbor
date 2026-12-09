@@ -42,7 +42,7 @@ export async function loadSnapshot(userGuid: string, orderId: string): Promise<O
 }
 
 export async function loadSnapshots(userGuid: string, role: 'customer' | 'executor'): Promise<Order[]> {
-  const all = await (await db()).getAll('orders');
+  const mine = await (await db()).getAllFromIndex('orders', 'userGuid', userGuid);
   const field = role === 'customer' ? 'customer_guid' : 'executor_guid';
-  return all.filter((item) => item.userGuid === userGuid && item[field] === userGuid).map(toOrder);
+  return mine.filter((item) => item[field] === userGuid).map(toOrder);
 }

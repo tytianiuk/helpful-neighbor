@@ -62,8 +62,8 @@ export class MutationQueue {
     if (!userGuid) throw new ApiError(401, 'UNAUTHORIZED', 'Увійдіть в акаунт');
 
     const transaction = (await db()).transaction('mutations', 'readwrite');
-    const mine = (await transaction.store.getAll()).filter(
-      (item) => item.userGuid === userGuid && item.orderId === input.orderId,
+    const mine = (await transaction.store.index('userGuid').getAll(userGuid)).filter(
+      (item) => item.orderId === input.orderId,
     );
     const duplicate = mine.find((item) => item.action === input.action && item.state !== 'failed');
     if (duplicate) {
@@ -108,8 +108,8 @@ export class MutationQueue {
     const transaction = (await db()).transaction('mutations', 'readwrite');
     const target = await transaction.store.get(seq);
     if (target) {
-      for (const item of await transaction.store.getAll()) {
-        if (item.userGuid === target.userGuid && item.orderId === target.orderId && item.seq >= seq) {
+      for (const item of await transaction.store.index('userGuid').getAll(target.userGuid)) {
+        if (item.orderId === target.orderId && item.seq >= seq) {
           await transaction.store.delete(item.seq);
         }
       }
@@ -120,10 +120,8 @@ export class MutationQueue {
 
   async refresh(): Promise<void> {
     const userGuid = sessionStore.get()?.user.user_guid;
-    const items = await (await db()).getAll('mutations');
-    this.snapshot = items
-      .filter((item) => item.userGuid === userGuid)
-      .map(({ seq, orderId, action, state, error, createdAt }) => ({ seq, orderId, action, state, error, createdAt }));
+    const items = userGuid ? await (await db()).getAllFromIndex('mutations', 'userGuid', userGuid) : [];
+    this.snapshot = items.map(({ seq, orderId, action, state, error, createdAt }) => ({ seq, orderId, action, state, error, createdAt }));
     this.listeners.forEach((listener) => listener());
   }
 
@@ -150,8 +148,9 @@ export class MutationQueue {
     const instance = await db();
     const blocked = new Set<string>();
 
-    for (const item of await instance.getAll('mutations')) {
-      if (item.userGuid !== userGuid || blocked.has(item.orderId)) continue;
+    // Записи з однаковим ключем індексу йдуть за первинним ключем, тобто за seq: FIFO зберігається
+    for (const item of await instance.getAllFromIndex('mutations', 'userGuid', userGuid)) {
+      if (blocked.has(item.orderId)) continue;
       if (item.state === 'failed') {
         blocked.add(item.orderId);
         continue;

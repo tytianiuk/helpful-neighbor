@@ -30,17 +30,29 @@ export interface OrderSnapshot extends Omit<Order, 'private_details' | 'photo_ur
 }
 
 interface Schema extends DBSchema {
-  mutations: { key: number; value: QueuedMutation };
-  orders: { key: [string, string]; value: OrderSnapshot };
+  mutations: { key: number; value: QueuedMutation; indexes: { userGuid: string } };
+  orders: { key: [string, string]; value: OrderSnapshot; indexes: { userGuid: string } };
 }
+
+export const DB_NAME = 'neighbor-helper';
+/** v1: сховища mutations та orders; v2: індекс userGuid в обох. */
+export const DB_VERSION = 2;
 
 let database: Promise<IDBPDatabase<Schema>> | undefined;
 
 export function db(): Promise<IDBPDatabase<Schema>> {
-  database ??= openDB<Schema>('neighbor-helper', 1, {
-    upgrade(instance) {
-      instance.createObjectStore('mutations', { keyPath: 'seq', autoIncrement: true });
-      instance.createObjectStore('orders', { keyPath: ['userGuid', 'id'] });
+  database ??= openDB<Schema>(DB_NAME, DB_VERSION, {
+    // Кожен крок ідемпотентний: upgrade однаково доводить до актуальної схеми і нову базу, і стару
+    upgrade(instance, _oldVersion, _newVersion, transaction) {
+      const mutations = instance.objectStoreNames.contains('mutations')
+        ? transaction.objectStore('mutations')
+        : instance.createObjectStore('mutations', { keyPath: 'seq', autoIncrement: true });
+      if (!mutations.indexNames.contains('userGuid')) mutations.createIndex('userGuid', 'userGuid');
+
+      const orders = instance.objectStoreNames.contains('orders')
+        ? transaction.objectStore('orders')
+        : instance.createObjectStore('orders', { keyPath: ['userGuid', 'id'] });
+      if (!orders.indexNames.contains('userGuid')) orders.createIndex('userGuid', 'userGuid');
     },
   });
   return database;
