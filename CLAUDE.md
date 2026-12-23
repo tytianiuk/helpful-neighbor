@@ -5,7 +5,7 @@
 Усі архітектурні рішення, контракти та вимоги зафіксовані в директорії `spec/`, тому перед написанням або зміною будь-якого модуля обов'язково звіряйся з відповідними документами:
 
 * У файлах `spec/fr.md` та `spec/nfr.md` описані функціональні ролі, матриця доступів і нефункціональні обмеження (затримки, SLA, RPO=0).
-* У документах `spec/architecture-c4.md` та `spec/adr/ADR_001`–`ADR_008` визначені межі контейнерів і зафіксовані ключові технологічні рішення.
+* У документах `spec/architecture-c4.md` та `spec/adr/ADR_001`–`ADR_014` визначені межі контейнерів і зафіксовані ключові технологічні рішення.
 * У `spec/data-model.md` міститься DDL-схема PostgreSQL, правила шифрування PII, ключі Redis та шаблони ключів S3.
 * У файлах `spec/processes/order-fsm.md`, `payment-saga.md` та `photo-offline-sync.md` описані життєвий цикл замовлення, платіжна сага та офлайн-черга синхронізації.
 * У `spec/api-v1.md` зафіксовані точні контракти REST API (`/api/v1`) та подій WebSocket (`/ws/v1`).
@@ -33,7 +33,8 @@ src/
 │   ├── orders/             # Доменна модель замовлення, FSM, геострічка 2 км
 │   ├── payments/           # Оркестратор Payment Saga та адаптер платіжного шлюзу
 │   ├── disputes/           # Відкриття та арбітраж спорів модератором
-│   └── realtime/           # WebSocket-сервер (/ws/v1) та розсилка подій
+│   ├── realtime/           # WebSocket-сервер (/ws/v1) та розсилка подій
+│   └── geo/                # Зворотне геокодування (ADR_014)
 └── workers/                # Фонові воркери (SearchTimeout, AutoConfirm, StaleExecutor, PaymentRetry)
 ```
 
@@ -41,12 +42,13 @@ src/
 
 ---
 
-## 3. PII та GDPR (`ADR_007`, `ADR_008`)
+## 3. PII та GDPR (`ADR_007`, `ADR_008`, `ADR_009`)
 
 1. Жодне ім'я, телефон, Google ID чи точна адреса не можуть потрапити в таблиці `users`, `orders`, `saga_steps`, `disputes` або `audit_logs`, оскільки всі зв'язки будуються виключно через анонімний `user_guid`.
 2. Поля `full_name_enc`, `phone_enc`, `home_address_enc` у таблиці `pii_profiles` та `exact_address_enc` у таблиці `order_pii` повинні шифруватися алгоритмом **AES-256-GCM** на рівні застосунку (ключ `PII_ENCRYPTION_KEY`) перед записом у PostgreSQL, а для пошуку акаунта використовується хеш `SHA-256(google_sub + GOOGLE_SUB_HASH_PEPPER)`.
-3. Розшифровувати `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника дозволено виключно тоді, коли запит робить призначений `orders.executor_guid`, а замовлення перебуває у статусі `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`.
+3. Розшифровувати `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника дозволено виключно тоді, коли запит робить призначений `orders.executor_guid`, а замовлення перебуває у статусі `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION`. Винятки (`ADR_007`): власник отримує власні дані (`GET /me`, `GET /me/export`); модератор, який не є учасником замовлення, бачить контакти сторін та адресу лише у статусі `DISPUTED` із записом в `audit_logs`. Модератор не може виносити вердикт у власному спорі.
 4. При переході замовлення в статус `COMPLETED` або `CANCELLED` необхідно обов'язково обнуляти `order_pii.exact_address_enc = NULL` та проставляти `wiped_at = NOW()`, а при виклику `DELETE /api/v1/me` — видаляти запис із `pii_profiles`, затирати всі `order_pii` користувача та встановлювати `users.is_anonymized = TRUE`.
+5. Унікальність номера телефону забезпечується колонкою `pii_profiles.phone_hash` = `HMAC-SHA256(phone, PHONE_HASH_PEPPER)` (окремий секрет, не `GOOGLE_SUB_HASH_PEPPER`). Унікальним є лише підтверджений номер (`phone_verified = TRUE`). Відкритий номер ніколи не порівнюється й не логується.
 
 ---
 
@@ -61,7 +63,7 @@ src/
 
 ## 5. Redis та S3
 
-* Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`).
+* Для роботи з Redis дозволено використовувати виключно ключі, визначені в `spec/data-model.md` (`geo:executors`, `executor:online:{user_guid}` з TTL `30 сек`, `session:{token_hash}` з TTL `7 днів`, `queue:payment_retries`, `tg_verify:{token}` та `tg_chat:{chat_id}` з TTL `5 хв`, `ratelimit:tg_link:{user_guid}`, `ratelimit:profile_update:{user_guid}`, `ratelimit:data_export:{user_guid}` з TTL `10 хв`, `ratelimit:geo_reverse:{user_guid}` з TTL `10 хв`, `ratelimit:geo_upstream` з TTL `1 сек`).
 * Завантаження фотозвітів у S3 або LocalStack відбувається лише з клієнта через Presigned URL (`TTL 5 хв`, шаблон `reports/{order_id}/{uuid}.jpg`), а перед переведенням замовлення у `PENDING_CONFIRMATION` бекенд зобов'язаний виконати `HeadObject` і перевірити існування файлу та його розмір (не більше `5 МБ`).
 
 ---

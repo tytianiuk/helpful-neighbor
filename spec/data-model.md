@@ -25,12 +25,14 @@ erDiagram
     ORDERS ||--o{ SAGA_STEPS : "order_id"
     ORDERS ||--o| DISPUTES : "order_id"
     ORDERS ||--o{ AUDIT_LOGS : "order_id"
+    ORDERS ||--o{ IDEMPOTENCY_KEYS : "order_id"
 
     PII_PROFILES {
         uuid user_guid PK
         text google_sub_hash UK
         bytea full_name_enc
         bytea phone_enc
+        varchar phone_hash "HMAC-SHA256(phone); унікальний серед підтверджених"
         bytea home_address_enc
         boolean phone_verified
         timestamptz updated_at
@@ -99,6 +101,17 @@ erDiagram
         jsonb metadata
         timestamptz created_at
     }
+
+    IDEMPOTENCY_KEYS {
+        uuid user_guid PK
+        varchar idem_key PK
+        varchar operation
+        varchar request_hash
+        uuid order_id FK
+        int status_code
+        jsonb response_body "без PII"
+        timestamptz created_at
+    }
 ```
 
 ---
@@ -114,10 +127,17 @@ CREATE TABLE pii_profiles (
     google_sub_hash  VARCHAR(64) UNIQUE NOT NULL, -- SHA-256 від Google sub для входу
     full_name_enc    BYTEA NOT NULL,
     phone_enc        BYTEA,
+    phone_hash       VARCHAR(64), -- HMAC-SHA256(phone, PHONE_HASH_PEPPER); NULL, доки номер не вказано
     home_address_enc BYTEA,
     phone_verified   BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Унікальність підтвердженого номера: шифротекст phone_enc індексувати неможливо (випадковий IV),
+-- тому порівняння йде за детермінованим HMAC. Непідтверджені номери не блокують один одного.
+CREATE UNIQUE INDEX uq_pii_profiles_verified_phone_hash
+    ON pii_profiles(phone_hash)
+    WHERE phone_verified = TRUE AND phone_hash IS NOT NULL;
 
 -- 2. Анонімні операційні профілі користувачів
 CREATE TABLE users (
@@ -205,15 +225,33 @@ CREATE TABLE audit_logs (
 );
 
 CREATE INDEX idx_audit_logs_order ON audit_logs(order_id);
+
+-- 8. Збережені відповіді для Idempotency-Key (ADR_010)
+CREATE TABLE idempotency_keys (
+    user_guid     UUID NOT NULL,
+    idem_key      VARCHAR(64) NOT NULL,
+    operation     VARCHAR(64) NOT NULL,
+    request_hash  VARCHAR(64) NOT NULL,
+    order_id      UUID REFERENCES orders(id),
+    status_code   INTEGER,  -- NULL, доки двофазна операція не завершена
+    response_body JSONB,    -- без PII
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_guid, idem_key)
+);
 ```
+
+---
+
+Системні записи `idempotency_keys` із `user_guid = 00000000-0000-0000-0000-000000000000` – оброблені вебхуки платіжного шлюзу (`idem_key = SHA-256(event.id)`, ADR_013). Для `saga_steps.gateway_tx_id` кроку `HOLD`: до підтвердження – ID Checkout Session, після – ID PaymentIntent.
 
 ---
 
 ## 4. Механізм видалення даних (GDPR) та захисту PII
 
-1. Під час виконання замовлення сервіс розшифровує `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника лише тоді, коли `orders.status` перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION` і запит робить призначений `executor_guid`.
+1. Під час виконання замовлення сервіс розшифровує `order_pii.exact_address_enc` та `pii_profiles.phone_enc` замовника для іншої особи лише тоді, коли `orders.status` перебуває у станах `ACCEPTED`, `IN_PROGRESS` або `PENDING_CONFIRMATION` і запит робить призначений `executor_guid`. Винятки: власник отримує власні дані (`GET /me`, `GET /me/export`); модератор-неучасник бачить контакти сторін та адресу, поки замовлення в `DISPUTED` (`audit_logs.action = 'DISPUTE_CONTACTS_VIEWED'`). Експорт фіксується як `PERSONAL_DATA_EXPORTED`.
 2. Після завершення або скасування фоновий обробник очищує `order_pii.exact_address_enc = NULL` і записує `wiped_at = NOW()`.
-3. Транзакція видаляє рядок із `pii_profiles` за `user_guid`, встановлює `users.is_anonymized = TRUE` і очищує `order_pii` для всіх замовлень користувача. Історія в `orders`, `saga_steps` та `audit_logs` залишається цілісною, але повністю знеособленою.
+3. Транзакція видаляє рядок із `pii_profiles` за `user_guid`, встановлює `users.is_anonymized = TRUE` і очищує `order_pii` для всіх замовлень користувача. Після коміту з Redis видаляються його запис у `geo:executors`, ключ `executor:online:{user_guid}` та поточна сесія. У `disputes`, де користувач замовник або виконавець, `reason` замінюється на `[REDACTED]`. Поки хоча б один із таких спорів відкритий, видалення відхиляється (`409 ACTIVE_DISPUTE_EXISTS`, GDPR ст. 17(3)(e)). Історія в `orders`, `saga_steps` та `audit_logs` залишається цілісною, але повністю знеособленою.
+4. Номер телефону після GDPR-видалення звільняється: `phone_hash` видаляється разом із рядком `pii_profiles`, тож інший акаунт може підтвердити цей номер.
 
 ---
 
@@ -223,13 +261,21 @@ CREATE INDEX idx_audit_logs_order ON audit_logs(order_id);
 
 | Ключ | Тип | Призначення | TTL |
 | :--- | :--- | :--- | :--- |
-| `geo:executors` | `GEO` | Координати (`lng`, `lat`) активних виконавців для пошуку `GEORADIUS 2 km` | Оновлюється пінгами |
-| `executor:online:{user_guid}` | `STRING` | Маркер активності виконавця; після зникнення ключа фоновий таймер видаляє `user_guid` із `geo:executors` | `30 сек` |
+| `geo:executors` | `GEO` | Координати (`lng`, `lat`) онлайн-виконавців із `PUT /executor/status`, `POST /executor/location` та `PING_LOCATION`; за ними обираються отримувачі `NEW_NEARBY_ORDER` / `ORDER_TAKEN`. Стрічка доручень у радіусі 2 км читається не звідси, а SQL-запитом у PostgreSQL | Без TTL; запис прибирають `OFFLINE`, `DELETE /me` та `StaleExecutorWorker` |
+| `executor:online:{user_guid}` | `STRING` | Маркер активності виконавця; після зникнення ключа `StaleExecutorWorker` видаляє `user_guid` із `geo:executors` | `30 сек` |
 | `session:{token_hash}` | `HASH` | Дані сесії (`user_guid`, `can_execute`, `is_moderator`) | `7 днів` |
-| `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху) |
+| `tg_verify:{token}` | `STRING` | Одноразовий токен підтвердження телефону → `user_guid`; видаляється при `/start` (`GETDEL`) | `5 хв` |
+| `tg_chat:{chat_id}` | `STRING` | Чат Telegram, від якого очікується контакт → `user_guid`; видаляється після успіху чи остаточної відмови | `5 хв` |
+| `ratelimit:tg_link:{user_guid}` | `STRING` | Лічильник виданих посилань (не більше 5 у вікні) | `10 хв` |
+| `ratelimit:profile_update:{user_guid}` | `STRING` | Лічильник `PATCH /me/profile` (не більше 10 у вікні) | `10 хв` |
+| `ratelimit:data_export:{user_guid}` | `STRING` | Лічильник `GET /me/export` (не більше 5 у вікні) | `10 хв` |
+| `ratelimit:geo_reverse:{user_guid}` | `STRING` | Лічильник `GET /geo/reverse` (не більше 30 у вікні) | `10 хв` |
+| `ratelimit:geo_upstream` | `STRING` | Спільний лічильник запитів до зовнішнього геокодера (не більше 1 у вікні, ADR_014) | `1 сек` |
+| `queue:payment_retries` | `LIST` | Черга повторних викликів платіжного шлюзу при тимчасових мережевих збоях | Без TTL (до успіху або вичерпання 9 повторів (~23 год)) |
 
 ### S3 / LocalStack (Об'єктне сховище)
 
 * **Шаблон ключа об'єкта:** `reports/{order_id}/{uuid}.jpg`
 * Термін дії посилання – `5 хвилин`, максимальний розмір файлу – `5 МБ`, дозволені типи – `image/jpeg`, `image/webp`.
 * Автоматичне видалення всіх об'єктів із префіксом `reports/` через `14 днів` після створення.
+* **Доказ на час спору:** `disputes/{order_id}/{uuid}.jpg` – копія фотозвіту, створена до відкриття спору; lifecycle-правило її не охоплює. Після вердикту копія повертається в `reports/` (14 днів відраховуються від закриття) і видаляється з `disputes/`.
